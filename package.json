@@ -1,0 +1,25 @@
+{
+  "name": "shadows-of-the-forgotten-empire",
+  "version": "1.0.0",
+  "description": "",
+  "main": "index.js",
+  "scripts": {
+    "start": "node serve.js",
+    "test": "node tools/smoke/t1.mjs && node tools/smoke/t2.mjs && node tools/smoke/t3.mjs"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/abdlahcn4/random-game.git"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "bugs": {
+    "url": "https://github.com/abdlahcn4/random-game/issues"
+  },
+  "homepage": "https://github.com/abdlahcn4/random-game#readme",
+  "dependencies": {
+    "three": "^0.160.0"
+  },
+  "type": "module"
+}
