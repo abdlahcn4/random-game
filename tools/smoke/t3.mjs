@@ -1,12 +1,12 @@
 import { installGlobals } from './stubs.mjs';
 installGlobals();
-const THREE = await import('../../vendor/three.module.js');
 const R = '../../src/';
 let fails = 0;
 const ok = (c, l, e='') => { if (!c) { fails++; console.log('FAIL:', l, e); } };
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 function autoStub(name='s'){const fn=function(){return autoStub(name)};return new Proxy(fn,{get(t,k){if(k===Symbol.toPrimitive)return()=>0;if(k==='then')return undefined;if(!t.__p)t.__p={};if(!(k in t.__p))t.__p[k]=autoStub(name+'.'+String(k));return t.__p[k]},set(t,k,v){if(!t.__p)t.__p={};t.__p[k]=v;return true},apply(){return autoStub(name+'()')}})}
 
+const { Gfx } = await import(R + 'gfx.js');
 const { Game } = await import(R + 'game.js');
 const { World } = await import(R + 'world.js');
 const { Weather } = await import(R + 'weather.js');
@@ -18,19 +18,17 @@ const { CHAPTERS, SIDE_QUESTS, LORE_SHARDS, ACHIEVEMENTS } = await import(R + 'd
 const { ITEMS } = await import(R + 'data/items.js');
 
 const game = new Game(document.getElementById('game-canvas'));
-game.scene = new THREE.Scene();
-game.camera = new THREE.PerspectiveCamera(62, 16/9, .1, 1100);
-game.renderer = autoStub();
+game.gfx = new Gfx(game.canvas);
 game.audio = new AudioSys();
 game.input = new Input(game.canvas);
-game.fx = new FX(game.scene, document.getElementById('app'), game.camera);
-game.projectiles = new ProjectilePool(game.scene, game.fx);
+game.fx = new FX(game.gfx, document.getElementById('app'));
+game.projectiles = new ProjectilePool(game.gfx, game.fx);
 game.projectiles.onHit = (p, t) => game._projectileHit(p, t);
-game.trail = new SwordTrail(game.scene, 0xbfe8ff);
+game.trail = new SwordTrail(game.gfx, 0xbfe8ff);
 game.ui = new UI(game);
-game.world = new World(game.scene);
+game.world = new World();
 await game.world.build(() => {});
-game.weather = new Weather(game.scene, game.camera, game.renderer);
+game.weather = new Weather(game.gfx);
 
 let now = 0;
 function frames(n, drive) {

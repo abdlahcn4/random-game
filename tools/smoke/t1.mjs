@@ -1,6 +1,5 @@
 import { installGlobals } from './stubs.mjs';
 installGlobals();
-const THREE = await import('../../vendor/three.module.js');
 let fails = 0;
 const ok = (cond, label, extra='') => { if (!cond) { fails++; console.log('FAIL:', label, extra); } };
 
@@ -9,7 +8,7 @@ const items = await import('../../src/data/items.js');
 const skills = await import('../../src/data/skills.js');
 const bestiary = await import('../../src/data/bestiary.js');
 const quests = await import('../../src/data/quests.js');
-const rig = await import('../../src/rig.js');
+const actor = await import('../../src/actor.js');
 
 const { ITEMS, weaponDamage, armorDef, upgradeCost, RARITY_COLOR } = items;
 ok(Object.keys(ITEMS).length > 30, 'item count', Object.keys(ITEMS).length);
@@ -32,8 +31,8 @@ for (const it of Object.values(ITEMS)) {
 }
 const uc = upgradeCost(1, 'rare');
 ok(uc && uc.gold > 0 && typeof uc.ore === 'number', 'upgradeCost shape');
-ok(rig.WEAPON_MOVES, 'WEAPON_MOVES exported');
-for (const t of weaponTypes) ok(rig.WEAPON_MOVES[t], 'moves for weapon type', t);
+ok(actor.WEAPON_MOVES, 'WEAPON_MOVES exported');
+for (const t of weaponTypes) ok(actor.WEAPON_MOVES[t], 'moves for weapon type', t);
 ok(ITEMS.ghost_ember, 'ghost_ember exists');
 
 // skills
@@ -113,35 +112,45 @@ for (const [npc, tree] of Object.entries(DIALOGUE)) {
 }
 console.log(fails === 0 ? 'DATA: all pass' : `DATA: ${fails} failures`);
 
-// ---------- rigs ----------
+// ---------- 2D actors ----------
 let rFails = 0;
-for (const build of BUILDS) {
-  for (const opts of [{}, { scale: 1.4, helmet: 'kabuto', hair: true }, { aura: true, glow: 0x88ccff, robe: 0x334455 }]) {
+const { SpriteActor, WEAPONS_2D } = actor;
+const { bakePlayer, CHARS, PROPS, getProp } = await import('../../src/sprites.js');
+for (const id of Object.keys(CHARS)) {
+  for (const opts of [{}, { scale: 1.4 }, { aura: 0x88ccff, glowEyes: true }]) {
     try {
-      const r = rig.createRig(build, opts);
-      ok(r.root && r.bones && r.move, 'rig api', build);
-      ok(r.move.swim !== undefined, 'rig.move.swim', build, String(r.move.swim));
+      const set = bakePlayer(id, CHARS[id] ? CHARS[id].pal : {}, opts.scale || 1);
+      ok(set && set.baked, 'bake', id);
+      const r = new SpriteActor(set, 1, 2, { yaw: .5, build: CHARS[id].painter === 'quad' ? 'wolf' : 'human', ...opts });
+      ok(r.root && r.bones && r.move, 'actor api', id);
+      ok(r.move.swim !== undefined, 'actor.move.swim', id, String(r.move.swim));
       for (const track of ['slashDown','slashSide','thrust','smash','spin','overhead','roll','hit','stagger','bow','cast','block','jump','swim','death']) r.play(track, .3);
-      for (const sp of ['block','combat','bow']) r.setSpecial(sp);
+      for (const sp of ['block','combat']) r.setSpecial(sp);
       r.clearSpecial();
       for (let i = 0; i < 5; i++) r.update(.016, i * .016);
-      ok(typeof r.isAnimating() === 'boolean', 'isAnimating', build);
+      ok(typeof r.isAnimating() === 'boolean', 'isAnimating', id);
       r.isAttack(); r.attackProgress();
-      const w = rig.makeWeapon('katana', {}); ok(w, 'makeWeapon katana');
-      r.setWeapon(w, 'R');
-      ok(r.bladeTip, 'bladeTip', build);
-      r.startDissolve(.5); r.updateDissolve(.1);
-    } catch (e) { rFails++; console.log('FAIL: rig', build, JSON.stringify(opts), '->', e.message); }
+      r.setWeapon({ type: 'katana' }, 'R');
+      ok(r.bladeTip, 'bladeTip', id);
+      r.startDissolve(.5);
+      ok(r.updateDissolve(.1) === true, 'dissolve running', id);
+      r.updateDissolve(1);
+      ok(r.updateDissolve(.1) === false, 'dissolve done', id);
+    } catch (e) { rFails++; console.log('FAIL: actor', id, JSON.stringify(opts), '->', e.message, (e.stack||'').split('\n')[1] || ''); }
   }
 }
-for (const t of weaponTypes) { try { rig.makeWeapon(t, {}); } catch (e) { rFails++; console.log('FAIL: makeWeapon', t, e.message); } }
+for (const t2 of Object.keys(WEAPONS_2D)) ok(WEAPONS_2D[t2], 'weapon visual', t2);
+// prop bakery smoke
+for (const name of Object.keys(PROPS)) {
+  try { const pr = getProp(name); ok(pr && pr.cv, 'prop bakes', name); }
+  catch (e) { rFails++; console.log('FAIL: prop', name, e.message); }
+}
 console.log(rFails === 0 ? 'RIGS: all pass' : `RIGS: ${rFails} failures`);
 
 // ---------- world ----------
 const { World, REGIONS, DUNGEON } = await import('../../src/world.js');
 const t0 = Date.now();
-const scene = new THREE.Scene();
-const world = new World(scene);
+const world = new World();
 await world.build((p, l) => { if (Math.random() < .02) console.log('  build', Math.round(p*100)+'%', l); });
 console.log('WORLD built in', Date.now() - t0, 'ms');
 ok(world.colliders.length > 50, 'colliders', world.colliders.length);
@@ -150,7 +159,7 @@ ok(world.enemySpawns.length > 10, 'enemySpawns', world.enemySpawns.length);
 ok(world.npcSpawns.length >= npcIds.length - 4, 'npcSpawns', world.npcSpawns.length, 'npcs:' + npcIds.length);
 ok(world.shrines.length > 0, 'shrines');
 ok(world.lights.length > 0, 'lights', world.lights.length);
-for (const l of world.lights) ok(l.light && typeof l.x === 'number', 'light entry');
+for (const l of world.lights) ok(typeof l.x === 'number' && typeof l.z === 'number', 'light entry');
 let bad = 0;
 for (let i = 0; i < 300; i++) {
   const x = (Math.random() - .5) * 800, z = (Math.random() - .5) * 800;

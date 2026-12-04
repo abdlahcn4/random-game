@@ -2,7 +2,6 @@
 // game.js — the orchestrator: engine, states, loop, camera,
 // cinematics, quest engine, spawns, interactions, saves.
 // ============================================================
-import * as THREE from 'three';
 import { World, REGIONS, SUBREGIONS, DUNGEON, WORLD } from './world.js';
 import { Weather } from './weather.js';
 import { FX, ProjectilePool, SwordTrail } from './effects.js';
@@ -12,13 +11,15 @@ import { NPC } from './npcs.js';
 import { UI } from './ui.js';
 import { Input } from './input.js';
 import { AudioSys } from './audio.js';
+import { Gfx } from './gfx.js';
+import { Vec3 } from './vec.js';
 import { Emitter, clamp, lerp, damp, dampAngle, rand, randInt, choice, chance, TAU, dist2D, easeInOut } from './util.js';
 import { CHAPTERS, SIDE_QUESTS, LORE_SHARDS, ACHIEVEMENTS, NPC_DEFS, DIALOGUE, TIPS } from './data/quests.js';
 import { ITEMS, getItem } from './data/items.js';
 import { BOSSES, ENEMIES, enemyScale } from './data/bestiary.js';
 import { hasAnySave, latestSlot, saveGame, loadGame, getMeta, deleteSave } from './save.js';
 
-const _v1 = new THREE.Vector3(), _v2 = new THREE.Vector3(), _v3 = new THREE.Vector3();
+const _v1 = new Vec3(), _v2 = new Vec3(), _v3 = new Vec3();
 
 // extra spawn tables (quest-critical enemies added at runtime)
 const EXTRA_SPAWNS = [
@@ -40,11 +41,6 @@ export class Game extends Emitter {
     this.inGame = false;
     this.time = 0;
     this.playtime = 0;
-    this.camYaw = Math.PI;
-    this.camPitch = .28;
-    this.camDist = 5.6;
-    this.camPos = new THREE.Vector3(0, 12, 170);
-    this.camLook = new THREE.Vector3();
     this.inCombat = false;
     this.uiOpen = false;
     this.settings = { master: .8, music: .65, sfx: .85, sensitivity: 1, invertY: false, quality: 'high', difficulty: 'normal', showDamage: true, showFps: false, shake: 1, subtitles: true };
@@ -71,18 +67,8 @@ export class Game extends Emitter {
   // ================= boot =================
   async init() {
     const canvas = this.canvas;
-    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
-    this.renderer.setSize(window.innerWidth, window.innerHeight);
-    const q = this.settings.quality;
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, q === 'low' ? 1 : q === 'medium' ? 1.5 : 2));
-    this.renderer.shadowMap.enabled = q !== 'low';
-    this.renderer.shadowMap.type = q === 'high' ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap;
-    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.05;
-
-    this.scene = new THREE.Scene();
-    this.camera = new THREE.PerspectiveCamera(62, window.innerWidth / window.innerHeight, .1, 1100);
-    this.camera.position.copy(this.camPos);
+    // strictly-2D renderer core — no WebGL, no 3D
+    this.gfx = new Gfx(canvas);
 
     window.addEventListener('resize', () => this._resize());
 
@@ -92,20 +78,20 @@ export class Game extends Emitter {
     this.input.sensitivity = this.settings.sensitivity;
     this.input.invertY = this.settings.invertY;
 
-    this.fx = new FX(this.scene, document.getElementById('app'), this.camera);
+    this.fx = new FX(this.gfx, document.getElementById('app'));
     this.fx.settings.showDamage = this.settings.showDamage;
     this.fx.settings.shakeScale = this.settings.shake;
-    this.projectiles = new ProjectilePool(this.scene, this.fx);
+    this.projectiles = new ProjectilePool(this.gfx, this.fx);
     this.projectiles.onHit = (p, target) => this._projectileHit(p, target);
-    this.trail = new SwordTrail(this.scene, 0xbfe8ff);
+    this.trail = new SwordTrail(this.gfx, 0xbfe8ff);
 
     this.ui = new UI(this);
 
     // build world
-    this.ui.setLoading(true, .05, 'Sculpting the land…');
-    this.world = new World(this.scene);
+    this.ui.setLoading(true, .05, 'Painting the island…');
+    this.world = new World();
     await this.world.build((p, label) => this.ui.setLoading(true, .05 + p * .85, label));
-    this.weather = new Weather(this.scene, this.camera, this.renderer);
+    this.weather = new Weather(this.gfx);
     this.weather.setQuality(this.settings.quality);
     this.weather.timeOfDay = .74; // dusk for the menu
     this.weather.setWeather('clear', true);
@@ -117,15 +103,12 @@ export class Game extends Emitter {
     // Ganrin's arena trigger inside the Emberdeep dungeon
     const gx = DUNGEON.cave.x - 15, gz = DUNGEON.cave.z - 15;
     this.world.interactables.push({ id: 'boss_ganrin', type: 'bossAltar', boss: 'ganrin', x: gx, z: gz, y: .2 });
-    const stoneM = new (await import('./rig.js')).mat(0x3a322a, { rough: 1 });
+    // ring of standing stones around the arena (2D props)
     for (let i = 0; i < 6; i++) {
       const a = i / 6 * Math.PI * 2;
-      const st = new THREE.Mesh(new THREE.BoxGeometry(1.4, 5 + (i % 3), 1.2), stoneM);
-      st.position.set(gx + Math.cos(a) * 9, 2.5, gz + Math.sin(a) * 9);
-      st.rotation.y = a; st.rotation.z = (i % 2 ? .06 : -.06);
-      st.castShadow = true;
-      this.scene.add(st);
+      this.world.props.push({ kind: 'monolith', x: gx + Math.cos(a) * 9, z: gz + Math.sin(a) * 9, s: 1 + (i % 3) * .3, anim: 'none' });
     }
+    this.world.props.sort((a, b) => a.z - b.z);
 
     this.setState('menu');
     this.ui.showScreen('menu');
@@ -140,10 +123,7 @@ export class Game extends Emitter {
   }
 
   _resize() {
-    const w = window.innerWidth, h = window.innerHeight;
-    this.camera.aspect = w / h;
-    this.camera.updateProjectionMatrix();
-    this.renderer.setSize(w, h);
+    this.gfx.resize();
   }
 
   setState(s) {
@@ -183,7 +163,6 @@ export class Game extends Emitter {
       this.player = new Player(this, opts.appearance, opts.name, opts.origin);
       this.player.pos.set(2, this.world.groundAt(2, 150), 150);
       this.player.yaw = Math.PI;
-      this.rigAdd(this.player.rig.root);
       this.lastShrine = { x: 2, z: 152, id: 'shrine_village', name: 'Hinomura Shrine' };
       this._resetWorldDynamics();
       this._spawnNPCs();
@@ -244,7 +223,6 @@ export class Game extends Emitter {
     const opts = { appearance: data.player.appearance, name: data.player.name, origin: data.player.origin };
     this.player = new Player(this, opts.appearance, data.player.name, data.player.origin);
     this.player.deserialize(data.player);
-    this.rigAdd(this.player.rig.root);
     this._resetWorldDynamics();
     this._spawnNPCs();
     this._buildEnemyTable();
@@ -253,42 +231,29 @@ export class Game extends Emitter {
     const f = this.quests.flags;
     if (f.gateOpen) this._openGate(true);
     if (f.secretRevealed) { const it = this.world.interactables.find(i => i.id === 'portal_sanctuary'); if (it) it.disabled = false; }
-    for (const lid of this.openedChests) {
-      const it = this.world.interactables.find(i => i.id === lid);
-      if (it?.lid) it.lid.rotation.x = -1.9;
-    }
     // teleport
     const p = data.player.pos;
-    this.player.pos.set(p.x, this.world.groundAt(p.x, p.z), p.z);
+    this.player.pos.set(p.x, 0, p.z);
+    this.gfx.cam.snapTo(p.x, p.z);
     this._updateRegion(true);
   }
 
   _clearPlayer() {
-    if (this.player) { this.scene.remove(this.player.rig.root); this.player = null; }
+    if (this.player) { this.player = null; }
     for (const e of this.enemies) e.remove();
     this.enemies = [];
-    for (const n of this.npcs) this.scene.remove(n.rig.root);
     this.npcs = [];
   }
-
-  rigAdd(o) { if (!this.scene.children.includes(o)) this.scene.add(o); }
 
   _resetWorldDynamics() {
     // reset chest lids, gates, lanterns, altars
     for (const it of this.world.interactables) {
       if (it.type === 'chest') {
         it.disabled = this.openedChests.includes(it.id);
-        if (it.lid) it.lid.rotation.x = it.disabled ? -1.9 : 0;
       }
       if (it.type === 'lantern' && !this.quests.flags['lantern_' + it.id]) {
-        if (it.lantern) it.lantern.traverse(o => { if (o.material?.emissiveIntensity > 1) o.material.emissiveIntensity = 1.6; });
+        it.lit = true;
       }
-    }
-    if (this.world.gateMesh) this.world.gateMesh.position.y = this.world.gateMesh.position.y; // handled by _openGate
-    if (!this.quests.flags.gateOpen && this.world.gateMesh) {
-      // find original y
-      if (this.world.gateMesh.userData.homeY === undefined) this.world.gateMesh.userData.homeY = this.world.gateMesh.position.y;
-      this.world.gateMesh.position.y = this.world.gateMesh.userData.homeY;
     }
     const gateIt = this.world.interactables.find(i => i.id === 'castle_gate');
     if (gateIt) gateIt.disabled = !!this.quests.flags.gateOpen;
@@ -297,10 +262,6 @@ export class Game extends Emitter {
     for (const b of this.bossesDefeated) {
       const it = this.world.interactables.find(i => i.boss === b);
       if (it) it.disabled = true;
-    }
-    for (const lid of this.openedChests) {
-      const it = this.world.interactables.find(i => i.id === lid);
-      if (it?.lid) it.lid.rotation.x = -1.9;
     }
   }
 
@@ -361,11 +322,96 @@ export class Game extends Emitter {
       this.world.update(0, this.time);
     }
 
-    this.renderer.render(this.scene, this.camera);
+    this._render();
     if (this.settings.showFps) {
       this._fpsN = (this._fpsN || 0) + 1; this._fpsT = (this._fpsT || 0) + dtReal;
-      if (this._fpsT > .5) { document.getElementById('load-indicator').classList.remove('hidden'); this.ui.fps(`${Math.round(this._fpsN / this._fpsT)} fps · ${this.renderer.info.render.calls} calls`); this._fpsN = 0; this._fpsT = 0; }
+      if (this._fpsT > .5) { document.getElementById('load-indicator').classList.remove('hidden'); this.ui.fps(`${Math.round(this._fpsN / this._fpsT)} fps · ${this.gfx.sortList.length} draws`); this._fpsN = 0; this._fpsT = 0; }
     }
+  }
+
+  // ================= 2D render pass =================
+  // Every frame: clear the layer lists, register draw callbacks, run the frame.
+  _render() {
+    const g = this.gfx;
+    this._lastDt = this._lastDt || .016;
+    g.clearLayers();
+    const p = this.player;
+    const showWorld = this.world && this.world._built && (this.inGame || this.state === 'menu' || this.state === 'boot');
+    if (showWorld) {
+      this.world.draw(g.ctx, g, this.inGame && p ? p.pos : null);
+      this._worldLights();
+      if (this.inGame && p) {
+        // y-sorted actors
+        for (const e of this.enemies) {
+          if (!e.alive && !e.dying) continue;
+          g.push(e.pos.z + .4, (c, gg) => e.draw(c, gg));
+        }
+        for (const n of this.npcs) g.push(n.pos.z + .3, (c, gg) => n.draw(c, gg));
+        g.push(p.pos.z + .5, (c, gg) => p.draw(c, gg));
+        // interaction marker above the focused interactable
+        const it = this._nearestIt || this._nearestNPC;
+        if (it && !this.ui.isOpen && p.alive && !this.cinematic) this._drawInteractMarker(g, it);
+      }
+      this.weather?.draw(g);
+      // effects: trails, projectiles, particles, rings (additive pass)
+      g.glow((c, gg) => {
+        this.trail?.draw(c, gg);
+        this.projectiles.draw(c, gg);
+        this.fx.draw(c, gg);
+      });
+    }
+    g.beginFrame(this._lastDt, this.time);
+  }
+
+  _worldLights() {
+    const p = this.player || { pos: { x: this.gfx.cam.x, z: this.gfx.cam.z } };
+    const list = [];
+    for (const L of this.world.lights) list.push(L);
+    for (const f of this.world.fires) list.push({ x: f.x, z: f.z, base: f.big ? 10 : 7, fire: true });
+    // budget: nearest N
+    list.sort((a, b) => ((a.x - p.pos.x) ** 2 + (a.z - p.pos.z) ** 2) - ((b.x - p.pos.x) ** 2 + (b.z - p.pos.z) ** 2));
+    const budget = this.settings.quality === 'low' ? 4 : this.settings.quality === 'medium' ? 6 : 9;
+    for (let i = 0; i < Math.min(budget, list.length); i++) {
+      const L = list[i];
+      const d2 = (L.x - p.pos.x) ** 2 + (L.z - p.pos.z) ** 2;
+      if (d2 > 90 * 90) continue;
+      const base = L.base ?? 6;
+      const r = (L.fire ? base * 1.2 : base * 1.5) * (this.weather?.interior ? .75 : 1);
+      const l = this.gfx.addLight(L.x, L.z - (L.fire ? 0 : 1.2), r, L.fire ? 0xff8833 : 0xffaa55, L.fire ? .95 : .8, L.fire ? .6 : .25);
+      l.resolved = r;
+    }
+    // the ronin always carries a lantern — a soft pool that travels with them,
+    // so night (and the lightless deep places) never swallow the scene
+    if (this.inGame && this.player) {
+      const p = this.player;
+      const interior = !!this.weather.interior;
+      const r = interior ? 8 : 9.5;
+      const l = this.gfx.addLight(p.pos.x, p.pos.z - .8, r, interior ? 0xffd9a0 : 0xffc98a, interior ? .72 : .78, .18);
+      l.resolved = r;
+    }
+  }
+
+  _drawInteractMarker(g, it) {
+    const p = this.player;
+    const x = it.x ?? it.pos?.x, z = it.z ?? it.pos?.z;
+    if (x === undefined) return;
+    g.glow((c, gg) => {
+      const sc = gg.worldToScreen(x, z - 2.6 + Math.sin(gg.time * 3) * .15, { x: 0, y: 0 });
+      const s = gg.pxPerUnit * .5;
+      c.save();
+      c.translate(sc.x, sc.y);
+      c.fillStyle = 'rgba(212,169,78,.95)';
+      c.strokeStyle = 'rgba(20,14,8,.9)';
+      c.lineWidth = 2;
+      c.beginPath();
+      c.moveTo(0, -s); c.lineTo(s * .8, 0); c.lineTo(0, s); c.lineTo(-s * .8, 0);
+      c.closePath(); c.fill(); c.stroke();
+      c.fillStyle = 'rgba(20,14,8,.95)';
+      c.font = `bold ${Math.max(8, s)}px serif`;
+      c.textAlign = 'center'; c.textBaseline = 'middle';
+      c.fillText('E', 0, s * .05);
+      c.restore();
+    });
   }
 
   _handleGlobalKeys() {
@@ -408,13 +454,13 @@ export class Game extends Emitter {
   }
 
   _updateMenu(dt) {
-    // slow cinematic orbit over the village at dusk
+    // slow cinematic drift over the village at dusk
     this.time += dt * .5;
     const t = this.time * .045;
-    const R = 58, cx = 0, cz = 140;
-    this.camera.position.set(cx + Math.sin(t) * R, this.world.groundAt(cx, cz) + 14 + Math.sin(t * .7) * 2, cz + Math.cos(t) * R);
-    this.camera.lookAt(cx, this.world.groundAt(cx, cz) + 4, cz);
-    this.weather.update(dt, { playerPos: new THREE.Vector3(cx, 10, cz), region: REGIONS[0], world: this.world, time: this.time });
+    const R = 26, cx = Math.sin(t) * R, cz = 140 + Math.cos(t * .8) * R * .55;
+    this.gfx.cam.targetZoom = 19;
+    this.gfx.cam.update(dt, cx, cz, 0, 0);
+    this.weather.update(dt, { playerPos: { x: cx, y: 0, z: cz }, region: REGIONS[0], world: this.world, time: this.time });
     this.world.update(dt, this.time);
     this.fx.update(0);
     if (!this._menuAmbient) {
@@ -433,7 +479,7 @@ export class Game extends Emitter {
     this._updateCamera(dt);
 
     if (!this.cinematic) {
-      p.update(dt, this.input, this.camera, this.world);
+      p.update(dt, this.input, this.gfx, this.world);
     } else {
       p.rig.update(dt, this.time);
     }
@@ -456,21 +502,7 @@ export class Game extends Emitter {
     this._updateRegion(false, interior);
     this.weather.update(dt, { playerPos: p.pos, region: this.region, world: this.world, time: this.time });
 
-    // fx
-    if (this.trail) {
-      const tip = p.rig.bladeTip;
-      if (tip && this._trailOn) { tip.getWorldPosition(_v1); this.trail.update(dt, _v1, null); }
-      else this.trail.update(dt, null, null);
-    }
-    this.fx.update === undefined; // no-op
-
-    // chest lid animations
-    for (const a of this._animLids) {
-      a.t += dtReal;
-      const k = clamp(a.t / .45, 0, 1);
-      a.lid.rotation.x = -1.9 * easeInOut(k);
-      if (k >= 1) this._animLids.splice(this._animLids.indexOf(a), 1);
-    }
+    // (sword trail is updated inside player.update)
 
     // interact prompt
     this._updateInteractPrompt();
@@ -507,72 +539,45 @@ export class Game extends Emitter {
 
   _updateCamera(dt) {
     const p = this.player;
+    const g = this.gfx;
     // cinematic overrides
     if (this.cinematic) { this._updateCinematicCamera(dt); return; }
-    // lock-on yaw follow
+    // look-ahead: toward lock-on target, else a bias toward the mouse
+    let lookX = 0, lookZ = 0;
     if (p.lockTarget && p.lockTarget.alive) {
-      const ty = Math.atan2(p.lockTarget.pos.x - p.pos.x, p.lockTarget.pos.z - p.pos.z);
-      this.camYaw = dampAngle(this.camYaw, ty + Math.PI, 4, dt);
+      lookX = clamp((p.lockTarget.pos.x - p.pos.x) * .18, -6, 6);
+      lookZ = clamp((p.lockTarget.pos.z - p.pos.z) * .18, -6, 6);
+    } else if (this.input.enabled) {
+      const m = this.input.mouseWorld(g);
+      if (m) {
+        lookX = clamp((m.x - p.pos.x) * .16, -5.5, 5.5);
+        lookZ = clamp((m.z - p.pos.z) * .16, -5.5, 5.5);
+      }
     }
-    // input look
-    const look = this.input.enabled ? this.input.look() : { dx: 0, dy: 0 };
-    const gp = this.input.pollGamepad();
-    let dx = look.dx, dy = look.dy;
-    if (gp) { dx += gp.lookX * .05; dy += gp.lookY * .04; }
-    this.camYaw -= dx;
-    this.camPitch = clamp(this.camPitch + dy * .9, -.4, 1.15);
-    // distance
-    const wantDist = p.lockTarget ? 6.4 : 5.6;
-    this.camDist = damp(this.camDist, wantDist, 4, dt);
-    // desired position
-    const target = _v1.set(p.pos.x, p.pos.y + 1.55, p.pos.z);
-    const cp = Math.cos(this.camPitch), sp = Math.sin(this.camPitch);
-    let cx = target.x + Math.sin(this.camYaw) * this.camDist * cp;
-    let cz = target.z + Math.cos(this.camYaw) * this.camDist * cp;
-    let cy = target.y + this.camDist * sp + .35;
-    // terrain & dungeon ceiling avoidance
-    const gy = this.world.groundAt(cx, cz);
-    if (cy < gy + .7) cy = gy + .7;
-    if (this.weather.interior && cy > 30) cy = 30;
-    this.camPos.x = damp(this.camPos.x, cx, 12, dt);
-    this.camPos.y = damp(this.camPos.y, cy, 12, dt);
-    this.camPos.z = damp(this.camPos.z, cz, 12, dt);
-    // cine focus (finisher / death)
-    let lookAt = target.clone();
-    if (this.cineFocus) {
-      const f = this.cineFocus;
-      const k = clamp(f.t / f.dur, 0, 1);
-      const belly = Math.sin(k * Math.PI);
-      this.camPos.lerp(_v2.set(f.cam.x, f.cam.y, f.cam.z), belly * .2);
-      lookAt.lerp(_v3.copy(f.look), belly);
-    }
-    // shake
-    const sh = this.fx.shakeOffset;
-    this.camera.position.set(this.camPos.x + sh.x, this.camPos.y + sh.y, this.camPos.z + sh.z);
-    this.camLook.lerp(lookAt, 1 - Math.exp(-14 * dt));
-    this.camera.lookAt(this.camLook);
+    // zoom: base, combat pull-out, finisher punch, dungeon
+    let tz = 26;
+    if (this.cineFocus) tz = 30;
+    else if (p.isInCombat) tz = 24;
+    if (this.world.inDungeon(p.pos.x, p.pos.z)) tz = 28;
+    g.cam.targetZoom = tz;
+    g.cam.update(dt, p.pos.x, p.pos.z - 1.2, lookX, lookZ);
   }
   _updateCinematicCamera(dt) {
     const c = this.cinematic;
     c.t += dt;
+    const g = this.gfx;
     if (c.type === 'bossIntro') {
-      const b = c.boss;
-      const k = clamp(c.t / c.dur, 0, 1);
-      const ang = c.baseAng + Math.sin(c.t * .3) * .5;
-      const R = lerp(14, 6.5, easeInOut(k));
-      const h = lerp(5, 2.2, easeInOut(k));
-      this.camPos.set(b.pos.x + Math.sin(ang) * R, b.pos.y + h, b.pos.z + Math.cos(ang) * R);
-      this.camera.position.copy(this.camPos);
-      this.camLook.lerp(_v1.set(b.pos.x, b.pos.y + 1.4, b.pos.z), 1 - Math.exp(-8 * dt));
-      this.camera.lookAt(this.camLook);
+      const b = c.boss, p = this.player;
+      const k = easeInOut(clamp(c.t / c.dur, 0, 1));
+      const cx = lerp(b.pos.x, (b.pos.x + p.pos.x) / 2, k);
+      const cz = lerp(b.pos.z - 2, (b.pos.z + p.pos.z) / 2, k);
+      g.cam.targetZoom = lerp(34, 25, k);
+      g.cam.update(dt, cx, cz, 0, 0);
     } else if (c.type === 'ending') {
       c.t2 = (c.t2 || 0) + dt;
       const p = this.player;
-      const ang = c.t2 * .25;
-      this.camPos.set(p.pos.x + Math.sin(ang) * 7, p.pos.y + 3.2, p.pos.z + Math.cos(ang) * 7);
-      this.camera.position.copy(this.camPos);
-      this.camLook.lerp(_v1.set(p.pos.x, p.pos.y + 1.4, p.pos.z), 1 - Math.exp(-4 * dt));
-      this.camera.lookAt(this.camLook);
+      g.cam.targetZoom = 21;
+      g.cam.update(dt, p.pos.x, p.pos.z - 2, Math.sin(c.t2 * .18) * 4, Math.cos(c.t2 * .13) * 2);
     }
   }
 
@@ -663,26 +668,26 @@ export class Game extends Emitter {
     if (p.fromPlayer) {
       // hit enemy handled via damage below (target is enemy)
       if (target.takeDamage) {
-        const killed = target.takeDamage({ amount: p.dmg, fromPos: p.mesh.position, stagger: .5, type: 'ranged' });
+        const killed = target.takeDamage({ amount: p.dmg, fromPos: p, stagger: .5, type: 'ranged' });
         this.fx.swordHit(target.center.clone ? target.center.clone() : target.center, {});
         this.fx.damageNumber(target.center, String(p.dmg), '');
         this.audio.playAt('hit', target.center);
         if (killed) this.emit('kill', { enemy: target });
       }
     } else if (target === this.player) {
-      this.player.takeDamage(p.dmg, p.mesh.position, { attackId: 'proj' + Math.random(), attacker: p.owner });
+      this.player.takeDamage(p.dmg, p, { attackId: 'proj' + Math.random(), attacker: p.owner });
     }
     if (p.aoe) {
       // meteor splash
       for (const e of this.enemies) {
         if (!e.alive || e === target || !p.fromPlayer) continue;
-        if (e.pos.distanceTo(p.mesh.position) < p.aoe) {
-          e.takeDamage({ amount: Math.round(p.dmg * .7), fromPos: p.mesh.position, stagger: .6 });
+        if (Math.hypot(e.pos.x - p.x, e.pos.z - p.z) < p.aoe) {
+          e.takeDamage({ amount: Math.round(p.dmg * .7), fromPos: p, stagger: .6 });
         }
       }
       const pp = this.player;
-      if (!p.fromPlayer && pp.alive && pp.pos.distanceTo(p.mesh.position) < p.aoe) {
-        pp.takeDamage(Math.round(p.dmg * .7), p.mesh.position, { attackId: 'meteor' });
+      if (!p.fromPlayer && pp.alive && Math.hypot(pp.pos.x - p.x, pp.pos.z - p.z) < p.aoe) {
+        pp.takeDamage(Math.round(p.dmg * .7), p, { attackId: 'meteor' });
       }
     }
   }
@@ -693,8 +698,9 @@ export class Game extends Emitter {
     this.achv('ach_finisher');
     this.fx.setTimeScale(.18, .75);
     this.audio.sfx('finisher');
-    const camOff = _v1.subVectors(this.camera.position, e.center).setY(0).normalize();
-    this.cineFocus = { t: 0, dur: 1.1, cam: { x: e.pos.x + camOff.x * 2.6, y: e.pos.y + 1.7, z: e.pos.z + camOff.z * 2.6 }, look: e.center.clone ? e.center.clone() : e.center.clone() };
+    const dx = e.pos.x - by.pos.x, dz = e.pos.z - by.pos.z;
+    const l = Math.hypot(dx, dz) || 1;
+    this.cineFocus = { t: 0, dur: 1.1, cam: { x: e.pos.x + dx / l * 1.5, y: 0, z: e.pos.z + dz / l * 1.5 }, look: { x: e.pos.x, y: 1, z: e.pos.z } };
     by.rig.play('slashDown', .5);
     setTimeout(() => {
       if (e.alive) e.takeDamage({ amount: 99999, fromPos: by.pos, stagger: 1, type: 'finisher' });
@@ -769,8 +775,9 @@ export class Game extends Emitter {
     p.rig.pivot.rotation.set(0, 0, 0);
     p.rig.pivot.position.set(0, 0, 0);
     p.reviveUsed = false;
-    p.pos.set(this.lastShrine.x, this.world.groundAt(this.lastShrine.x, this.lastShrine.z), this.lastShrine.z);
+    p.pos.set(this.lastShrine.x, 0, this.lastShrine.z);
     p.vel.set(0, 0, 0);
+    this.gfx.cam.snapTo(p.pos.x, p.pos.z);
     this.setState('playing');
     this.audio.music(this.region?.music || 'explore');
     this._updateRegion(true);
@@ -845,7 +852,7 @@ export class Game extends Emitter {
       this.quests.flags.hunterFreed = true;
       npc.trapped = false;
       const cage = this.world.interactables.find(i => i.id === 'trapped_hunter');
-      if (cage?.cage) { cage.cage.traverse(o => { if (o.material) { o.material.transparent = true; } }); cage.disabled = true; }
+      if (cage) cage.disabled = true;
       this.audio.sfx('doorOpen', { pos: npc.pos });
       this.ui.subtitle('Trapped Hunter', 'The wolves... they drove us from the vein. Chief Tsurugi will want to hear this — from a blade like yours.');
       this._checkQuestStep('interact', 'trapped_hunter');
@@ -869,7 +876,6 @@ export class Game extends Emitter {
       case 'chest': {
         it.disabled = true;
         this.openedChests.push(it.id);
-        this._animLids.push({ lid: it.lid, t: 0 });
         this.audio.sfx('chestOpen', { pos: it.pos || it });
         const loot = it.loot;
         const gold = randInt(loot.gold[0], loot.gold[1]);
@@ -956,7 +962,6 @@ export class Game extends Emitter {
       }
       case 'pickup': {
         it.disabled = true;
-        if (it.mesh) it.mesh.visible = false;
         if (it.collectible === 'scroll') {
           p.acquireItem('scroll', 1);
           this.ui.toast('Daimyō Scroll', 'A sealed scroll of the old empire.', 'loot');
@@ -995,15 +1000,8 @@ export class Game extends Emitter {
         if (this.quests.flags['lit_' + it.id]) { this.ui.hint('This lantern already burns for the dead.'); break; }
         this.quests.flags['lit_' + it.id] = true;
         this.quests.flags['lantern_' + it.id] = true;
-        if (it.lantern) {
-          it.lantern.traverse(o => {
-            if (o.material?.emissive) { o.material.emissiveIntensity = 3.2; }
-          });
-          const pl = new THREE.PointLight(0xffaa55, 8, 16, 2);
-          pl.position.y = 1.5;
-          it.lantern.add(pl);
-          this.world.lights.push({ light: pl, x: it.x, z: it.z, base: 8 });
-        }
+        it.lit = true;
+        this.world.lights.push({ x: it.x, z: it.z, base: 8, id: it.id });
         this.audio.sfx('torch', { pos: it });
         this.fx.spawnBurst(_v1.set(it.x, it.y + 1.6, it.z), { count: 10, color: 0xffaa44, speed: 1.5, size: .3, life: .8, glow: true, grav: 1 });
         const n = Array.from({ length: 8 }, (_, i) => 'grave_lantern_' + i).filter(id => this.quests.flags['lit_' + id]).length;
@@ -1017,7 +1015,6 @@ export class Game extends Emitter {
           break;
         }
         it.disabled = true;
-        if (it.mesh) it.mesh.visible = false;
         this.audio.sfx('pickup', { pos: it });
         this.ui.subtitle('Akemi\'s Crate', 'Silks, bells, and one very offended mother\'s recipes. Time to walk them home.', 3.5);
         this._checkSideStep('sq_crates', 'interact', 'merchant_crate');
@@ -1034,7 +1031,6 @@ export class Game extends Emitter {
         this.quests.flags.secretRevealed = true;
         const portal = this.world.interactables.find(i => i.id === 'portal_sanctuary');
         if (portal) portal.disabled = false;
-        if (it.ring) { it.ring.material.opacity = .8; it.ring.material.color.set(0x66d9e8); }
         this.audio.sfx('portal', { pos: it, vol: 1 });
         this.fx.rings.spawn(it, { color: 0x66d9e8, maxR: 6, dur: 1.2 });
         this.ui.subtitle('The Fox Spirit', 'The statues turn — not their heads, their shadows. A stair opens beneath the roots. The Sunken Sanctuary accepts you.', 5);
@@ -1062,7 +1058,7 @@ export class Game extends Emitter {
       setTimeout(() => {
         p.pos.set(it.returnX, this.world.groundAt(it.returnX, it.returnZ), it.returnZ);
         p.vel.set(0, 0, 0);
-        this.camPos.set(it.returnX + 4, p.pos.y + 4, it.returnZ + 4);
+        this.gfx.cam.snapTo(it.returnX, it.returnZ);
         this._updateRegion(true);
         this.audio.sfx('portal', { vol: .6 });
         this.ui.fade(false);
@@ -1075,7 +1071,7 @@ export class Game extends Emitter {
       setTimeout(() => {
         p.pos.set(dest.x + ox, .2, dest.z + oz);
         p.vel.set(0, 0, 0);
-        this.camPos.set(p.pos.x + 5, p.pos.y + 4, p.pos.z + 5);
+        this.gfx.cam.snapTo(p.pos.x, p.pos.z);
         this._updateRegion(true);
         this.ui.fade(false, () => {
           const reg = this.world.regionAt(p.pos.x, p.pos.z);
@@ -1087,17 +1083,10 @@ export class Game extends Emitter {
   }
 
   _openGate(instant) {
-    const gate = this.world.gateMesh;
+    const gate = this.world.gate;
     if (!gate) return;
-    if (instant) { gate.position.y -= 7.6; return; }
-    const startY = gate.position.y;
-    let t = 0;
-    const anim = () => {
-      t += .016;
-      gate.position.y = startY - 7.6 * easeInOut(clamp(t / 2.2, 0, 1));
-      if (t < 2.2) requestAnimationFrame(anim);
-    };
-    anim();
+    if (instant) { gate.open = 1; gate.target = 1; return; }
+    gate.target = 1; // world.update eases it open
   }
 
   _restAtShrine(it) {
@@ -1126,7 +1115,7 @@ export class Game extends Emitter {
   _startBossIntro(bossId, altar) {
     if (this.cinematic) return;
     const def = BOSSES[bossId];
-    const spawn = new THREE.Vector3(altar.x, this.world.groundAt(altar.x, altar.z), altar.z);
+    const spawn = { x: altar.x, z: altar.z };
     // spawn boss asleep a bit ahead
     const boss = new Enemy(this, bossId, spawn.x, spawn.z - 2, { asleep: true, intro: true });
     boss.isIntroBoss = true;
@@ -1702,7 +1691,7 @@ export class Game extends Emitter {
       const p = this.player;
       p.pos.set(s.x, this.world.groundAt(s.x, s.z), s.z + 2);
       p.vel.set(0, 0, 0);
-      this.camPos.set(s.x + 5, p.pos.y + 4, s.z + 6);
+      this.gfx.cam.snapTo(s.x, s.z);
       this._updateRegion(true);
       this.ui.fade(false);
       this.ui.toast('Fast Traveled', s.name, 'loot', 2000);
@@ -1717,8 +1706,7 @@ export class Game extends Emitter {
     this.fx.settings.showDamage = this.settings.showDamage;
     this.fx.settings.shakeScale = this.settings.shake;
     this.weather.setQuality(this.settings.quality);
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, this.settings.quality === 'low' ? 1 : this.settings.quality === 'medium' ? 1.5 : 2));
-    this.renderer.shadowMap.enabled = this.settings.quality !== 'low';
+    this.gfx.resize();
   }
 
   achv(id) {

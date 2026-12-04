@@ -3,13 +3,14 @@
 // Distinct behavior per archetype: melee, duelist, skirmisher,
 // caster, beast, brute; undead revive; bosses have phases.
 // ============================================================
-import * as THREE from 'three';
-import { Rig, makeWeapon } from './rig.js';
+import { Vec3 } from './vec.js';
+import { SpriteActor } from './actor.js';
+import { bakePlayer, CHARS } from './sprites.js';
 import { ENEMIES, BOSSES, enemyScale } from './data/bestiary.js';
 import { getItem as itemById } from './data/items.js';
 import { clamp, lerp, damp, dampAngle, rand, randInt, choice, chance, TAU, dist2D } from './util.js';
 
-const _v1 = new THREE.Vector3(), _v2 = new THREE.Vector3(), _v3 = new THREE.Vector3();
+const _v1 = new Vec3(), _v2 = new Vec3(), _v3 = new Vec3();
 
 let enemyUid = 0;
 
@@ -26,11 +27,11 @@ export class Enemy {
     this.maxHp = Math.round(d.hp * this.diff.hp * (opts.hpMult || 1));
     this.hp = this.maxHp;
     this.dmgMult = this.diff.dmg * (opts.dmgMult || 1);
-    this.pos = new THREE.Vector3(x, game.world.groundAt(x, z), z);
+    this.pos = new Vec3(x, 0, z);
     this.spawnPos = this.pos.clone();
     this.wanderR = opts.r ?? 14;
     this.yaw = rand(0, TAU);
-    this.vel = new THREE.Vector3();
+    this.vel = new Vec3();
     this.radius = d.radius || .45;
     this.state = opts.asleep ? 'asleep' : 'idle';
     this.alertT = 0;
@@ -58,40 +59,47 @@ export class Enemy {
     this.intro = !!opts.intro;
     this.attackSeq = 0;
     this._buildRig(opts);
-    game.scene.add(this.rig.root);
-    this.rig.root.position.copy(this.pos);
     if (this.hidden) this.rig.root.visible = false;
   }
 
   _buildRig(opts) {
     const d = this.def;
     const r = d.rig || {};
-    const rigOpts = { ...r, build: r.build || 'human' };
-    if (opts.scale) rigOpts.scale = r.scale ? r.scale * opts.scale : opts.scale;
-    this.rig = new Rig(rigOpts.build, rigOpts);
+    const build = r.build || 'human';
+    const scale = (r.scale || 1) * (opts.scale || 1);
+    // 2D sprite sheet: curated CHARS entry when available, else palette from the def
+    const charDef = CHARS[this.defId];
+    const pal = charDef ? charDef.pal : {
+      skin: r.skin || 0x9a7a5c, hair: r.hair || 0x1a1410, armor: r.armor || 0x3a3a34,
+      trim: r.trim || 0x5a1810, cloth: r.armor || 0x2a2a28, cloak: r.cloak || 0,
+      helmet: r.helmet || null, hoodColor: r.scarf || 0, scarf: r.scarf || 0,
+      bone: !!r.bone, robe: build === 'spirit', glow: r.glow || 0, eye: r.glow || 0,
+      aura: r.aura || r.glow || 0, fur: r.fur || 0x6a6a72, mane: r.mane || 0,
+      horn: r.horn || 0, stone: r.stone || 0x5a5f52, moss: r.moss || 0,
+      hairStyle: r.helmet === 'topknot' ? 'topknot' : 'short', longHair: !!r.longHair,
+    };
+    const charId = charDef ? this.defId : (build === 'wolf' ? 'wolf' : build === 'golem' ? 'golem' : build === 'oni' ? 'oni' : build === 'skeleton' ? 'skeleton' : 'raider');
+    this.set = bakePlayer(charId, pal, scale);
+    this.rig = new SpriteActor(this.set, this.pos.x, this.pos.z, { yaw: this.yaw, build, maxSpeed: d.speed || 3.5, glowEyes: !!r.glow, aura: r.aura || r.glow || 0 });
+    this.rig.trim = r.trim || 0x5a1810;
+    this.rig.pos = this.pos;
+    this.rig.root.position = this.pos;
     // weapons
-    const build = rigOpts.build;
     if (build === 'human') {
       const isNinja = d.behavior === 'skirmisher';
-      const w = makeWeapon(isNinja ? 'dual' : (rigOpts.helmet === 'kabuto' ? 'odachi' : 'katana'), {
-        wrap: d.rig.trim || 0x5a1810, steel: this.isBoss ? 0x2a2a30 : 0xc8ccd4, len: rigOpts.helmet === 'kabuto' ? 1.4 : undefined,
-      });
-      if (isNinja) {
-        const w2 = makeWeapon('dual', { wrap: 0x222, steel: 0xb8bcc4 });
-        this.rig.setWeapon(w, 'R', w2);
-      } else this.rig.setWeapon(w, 'R');
+      if (isNinja) this.rig.setWeapon({ type: 'dual' }, 'R', { type: 'dual' });
+      else this.rig.setWeapon({ type: r.helmet === 'kabuto' ? 'odachi' : 'katana' }, 'R');
     } else if (build === 'skeleton') {
-      const w = makeWeapon('katana', { wrap: 0x2a1a2a, steel: 0x9a8fb0 });
-      this.rig.setWeapon(w, 'R');
+      this.rig.setWeapon({ type: 'katana' }, 'R');
     } else if (build === 'oni') {
-      const w = makeWeapon('club', {});
-      this.rig.setWeapon(w, 'R');
-      if (this.def.fire) this.fire = true;
+      this.rig.setWeapon({ type: 'club' }, 'R');
+      if (this.def.fire || r.fire) this.fire = true;
     }
     this.rig.root.rotation.y = this.yaw;
   }
 
   get alive() { return !this.dead && !this.dying; }
+  draw(ctx, gfx) { this.rig.draw(ctx, gfx); }
   get center() { return _v3.copy(this.rig.root.position).setY(this.rig.root.position.y + (this.def.rig?.build === 'oni' ? 2 : 1)); }
   get name() { return this.def.name; }
 
@@ -203,7 +211,7 @@ export class Enemy {
     if (this.isBoss) {
       this.game.onBossDefeat(this);
     } else {
-      setTimeout(() => { if (this.rig.updateDissolve) this._dissolving = true; }, 900);
+      setTimeout(() => { this.rig.startDissolve(1.1); this._dissolving = true; }, 900);
     }
     this.game.ui.updateQuestTracker();
   }
@@ -316,7 +324,7 @@ export class Enemy {
     this.wanderWait -= dt;
     if (!this.wanderTarget || this.wanderWait <= 0) {
       const a = rand(0, TAU), d = rand(2, this.wanderR);
-      this.wanderTarget = new THREE.Vector3(this.spawnPos.x + Math.cos(a) * d, 0, this.spawnPos.z + Math.sin(a) * d);
+      this.wanderTarget = new Vec3(this.spawnPos.x + Math.cos(a) * d, 0, this.spawnPos.z + Math.sin(a) * d);
       this.wanderWait = rand(3, 8);
     }
     _v1.subVectors(this.wanderTarget, this.pos).setY(0);
@@ -540,7 +548,7 @@ export class Enemy {
             // rain from sky near player
             const tx = p.pos.x + rand(-5, 5), tz = p.pos.z + rand(-5, 5);
             game.projectiles.fire({
-              pos: new THREE.Vector3(tx, this.pos.y + 30, tz), dir: _v2.set(0, -1, 0), speed: 24,
+              pos: new Vec3(tx, this.pos.y + 30, tz), dir: _v2.set(0, -1, 0), speed: 24,
               color: 0xff5522, kind: 'meteor', dmg: Math.round((atk.dmg + this.dmgAdd) * this.dmgMult), radius: .5, life: 3, aoe: atk.aoe || 2.6, owner: this,
             });
           } else {
@@ -688,13 +696,11 @@ export class Enemy {
     if (this._dissolving) {
       if (!this.rig.updateDissolve(dt)) {
         this.dead = true;
-        this.game.scene.remove(this.rig.root);
         const idx = this.game.enemies.indexOf(this);
         if (idx >= 0) this.game.enemies.splice(idx, 1);
       }
     } else if (this.deathT > 2.2) {
       this.dead = true;
-      this.game.scene.remove(this.rig.root);
       const idx = this.game.enemies.indexOf(this);
       if (idx >= 0) this.game.enemies.splice(idx, 1);
     }
@@ -735,6 +741,5 @@ export class Enemy {
 
   remove() {
     this.dead = true;
-    this.game.scene.remove(this.rig.root);
   }
 }

@@ -18,8 +18,8 @@
     "url": "https://github.com/abdlahcn4/random-game/issues"
   },
   "homepage": "https://github.com/abdlahcn4/random-game#readme",
-  "dependencies": {
-    "three": "^0.160.0"
-  },
-  "type": "module"
+  "type": "module",
+  "devDependencies": {
+    "@napi-rs/canvas": "^1.2.1"
+  }
 }

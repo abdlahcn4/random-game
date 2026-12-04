@@ -1,5 +1,5 @@
 // ============================================================
-// input.js — keyboard / mouse / pointer-lock / gamepad
+// input.js — keyboard / mouse aim (2D) / gamepad
 // ============================================================
 import { clamp } from './util.js';
 
@@ -10,6 +10,8 @@ export class Input {
     this.pressed = {};       // code -> bool (edge, cleared each frame)
     this.mouse = { dx: 0, dy: 0, buttons: [false, false, false], pressed: [false, false, false] };
     this.locked = false;
+    // cursor position in CSS pixels — the 2D game aims with a visible cursor
+    this.cx = window.innerWidth / 2; this.cy = window.innerHeight / 2;
     this.enabled = true;     // gameplay input gate (menus pause it)
     this.pointerFallback = false; // true when pointer lock unavailable -> drag/arrow camera
     this.sensitivity = 1.0;
@@ -56,6 +58,7 @@ export class Input {
   }
 
   _onMouseMove(e) {
+    this.cx = e.clientX; this.cy = e.clientY;
     if (this.locked) {
       this.mouse.dx += e.movementX || 0;
       this.mouse.dy += e.movementY || 0;
@@ -66,15 +69,15 @@ export class Input {
     }
   }
 
-  requestLock() {
-    try {
-      const p = this.canvas.requestPointerLock({ unadjustedMovement: true });
-      if (p && p.catch) p.catch(() => { this.pointerFallback = true; });
-    } catch (e) { this.pointerFallback = true; }
-    // if lock never engages, fallback flag is set by pointerlockchange timeout elsewhere
-    setTimeout(() => { if (!this.locked) this.pointerFallback = true; }, 600);
+  // 2D game: the cursor stays visible for aiming — no pointer lock needed
+  requestLock() { this.locked = false; }
+  exitLock() { this.locked = false; }
+
+  // world-space point under the cursor (device px → world)
+  mouseWorld(gfx) {
+    if (!gfx) return null;
+    return gfx.screenToWorld(this.cx * gfx.dpr, this.cy * gfx.dpr, { x: 0, y: 0 });
   }
-  exitLock() { if (document.pointerLockElement) document.exitPointerLock(); }
 
   isDown(code) { return !!this.keys[code]; }
   wasPressed(code) { return !!this.pressed[code]; }

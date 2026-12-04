@@ -16,7 +16,7 @@ function fatal(err) {
   if (fill) { fill.style.width = '100%'; fill.style.background = '#8e2a2a'; }
   if (tip) tip.textContent = 'The spirits refused to answer — ' +
     (err && err.message ? err.message : String(err)) +
-    '. Try reloading the page, or open the game in a modern browser with WebGL enabled.';
+    '. Try reloading the page, or open the game in a modern browser with canvas support.';
 }
 
 async function boot() {
@@ -27,10 +27,10 @@ async function boot() {
     const canvas = document.getElementById('game-canvas');
     if (!canvas) throw new Error('the game canvas is missing from the page');
 
-    // fail fast with a readable message when WebGL is unavailable
+    // the 2D engine needs a plain 2D canvas context
     const probe = document.createElement('canvas');
-    if (!(probe.getContext('webgl2') || probe.getContext('webgl'))) {
-      throw new Error('WebGL is not available in this browser');
+    if (!probe.getContext('2d')) {
+      throw new Error('This browser cannot provide a 2D canvas');
     }
 
     const game = new Game(canvas);
@@ -61,6 +61,6 @@ async function boot() {
 }
 
 // last-resort net: surface even async errors that escape boot()
-window.addEventListener('error', e => { if (!window.game || !window.game.renderer) fatal(e.error || e.message); });
+window.addEventListener('error', e => { if (!window.game || !window.game.gfx) fatal(e.error || e.message); });
 
 boot();

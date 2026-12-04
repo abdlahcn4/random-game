@@ -1,10 +1,10 @@
 // ============================================================
 // ui.js — every screen: HUD, menus, inventory, skills, journal,
-// map, shop/forge, dialogue, creation (with 3D preview), death,
+// map, shop/forge, dialogue, creation (with 2D sprite preview), death,
 // endings, settings, toasts, subtitles, boss bar.
 // ============================================================
-import * as THREE from 'three';
-import { Rig, makeWeapon } from './rig.js';
+import { bakePlayer } from './sprites.js';
+import { SpriteActor } from './actor.js';
 import { ITEMS, WEAPONS, RARITY_COLOR, RARITY_NAME, upgradeCost, weaponDamage, armorDef } from './data/items.js';
 import { SKILLS, BRANCHES, SKILL_MAP, ARTS } from './data/skills.js';
 import { CHAPTERS, SIDE_QUESTS, LORE_SHARDS, ACHIEVEMENTS, NPC_DEFS, DIALOGUE, TIPS } from './data/quests.js';
@@ -264,24 +264,12 @@ export class UI {
     holder.innerHTML = '';
     if (!this._preview) {
       const cv = document.createElement('canvas');
-      cv.width = 220; cv.height = 380;
+      cv.width = 220 * (window.devicePixelRatio || 1);
+      cv.height = 380 * (window.devicePixelRatio || 1);
       cv.style.width = '220px'; cv.style.height = '380px';
       holder.appendChild(cv);
-      let renderer = null;
-      try {
-        renderer = new THREE.WebGLRenderer({ canvas: cv, antialias: true, alpha: true });
-        renderer.setSize(220, 380, false);
-      } catch (e) {
-        console.warn('[ui] character preview renderer unavailable:', e && e.message);
-      }
-      const scene = new THREE.Scene();
-      const cam = new THREE.PerspectiveCamera(32, 220 / 380, .1, 20);
-      cam.position.set(0, 1.25, 3.4);
-      cam.lookAt(0, 1, 0);
-      const key = new THREE.DirectionalLight(0xffe0b0, 2.4); key.position.set(2, 3, 3); scene.add(key);
-      const rim = new THREE.DirectionalLight(0x6688cc, 1.4); rim.position.set(-2, 2, -2); scene.add(rim);
-      scene.add(new THREE.AmbientLight(0x404040, 1.2));
-      this._preview = { renderer, scene, cam, rig: null, t: 0 };
+      const ctx = cv.getContext('2d');
+      this._preview = { cv, ctx, actor: null, t: 0 };
     }
     this._updatePreview();
     if (!this._previewLoop) {
@@ -289,24 +277,46 @@ export class UI {
         if (!this._preview || this.screenStack[this.screenStack.length - 1] !== 'create') return;
         const p = this._preview;
         p.t += .016;
-        if (p.rig) { p.rig.root.rotation.y = Math.sin(p.t * .5) * .7; p.rig.move.speed = 0; p.rig.update(.016, p.t); }
-        if (p.renderer) p.renderer.render(p.scene, p.cam);
+        if (p.actor) {
+          const a = p.actor;
+          a.root.rotation.y = Math.sin(p.t * .5) * .7;
+          a.move.speed = 0;
+          a.update(.016, p.t);
+          this._drawPreview();
+        }
       }, 16);
     }
+  }
+  _drawPreview() {
+    const p = this._preview;
+    if (!p || !p.actor) return;
+    const { ctx, cv } = p;
+    const dpr = window.devicePixelRatio || 1;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, cv.width, cv.height);
+    ctx.scale(dpr, dpr);
+    // soft backdrop
+    const g = ctx.createRadialGradient(110, 190, 20, 110, 190, 190);
+    g.addColorStop(0, 'rgba(60,50,40,.55)');
+    g.addColorStop(1, 'rgba(10,8,6,0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, 220, 380);
+    p.actor.drawTo(ctx, 110, 330, 9.5, p.actor.yaw);
   }
   _updatePreview() {
     const p = this._preview;
     if (!p) return;
-    if (p.rig) p.scene.remove(p.rig.root);
     const c = this.creation;
-    const rig = new Rig('human', {
-      build: 'human', skin: 0xc99a6a, hairColor: 0x181210, hairStyle: c.hairStyle === 'bald' ? 'bald' : c.hairStyle,
-      face: c.face, armor: c.armorColor, trim: 0xc8321e, cloakColor: c.cloakColor, helmet: 'kasa', kasaColor: 0x8a7248,
-      kimonoSleeves: true, scale: c.gender === 'female' ? .95 : 1.02,
-    });
-    rig.setWeapon(makeWeapon('katana', {}), 'R');
-    p.scene.add(rig.root);
-    p.rig = rig;
+    const pal = {
+      skin: 0xc99a6a, hair: 0x181210, hairStyle: c.hairStyle === 'bald' ? 'bald' : c.hairStyle,
+      face: c.face, armor: c.armorColor, trim: 0xc8321e, cloth: c.armorColor, cloak: c.cloakColor,
+      scarf: c.cloakColor, helmet: 'kasa', kasaColor: 0x8a7248, kimonoSleeves: true,
+    };
+    const set = bakePlayer('ronin', pal, c.gender === 'female' ? .95 : 1.02);
+    const actor = new SpriteActor(set, 0, 0, { yaw: 0 });
+    actor.setWeapon({ type: 'katana' }, 'R');
+    p.actor = actor;
+    this._drawPreview();
   }
   _startCreation() {
     const c = this.creation;

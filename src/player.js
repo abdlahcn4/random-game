@@ -1,13 +1,14 @@
 // ============================================================
 // player.js — samurai: movement, combat, arts, progression.
 // ============================================================
-import * as THREE from 'three';
-import { Rig, makeWeapon, WEAPON_MOVES } from './rig.js';
+import { Vec3 } from './vec.js';
+import { SpriteActor, WEAPONS_2D, WEAPON_MOVES } from './actor.js';
+import { bakePlayer } from './sprites.js';
 import { clamp, lerp, damp, dampAngle, clamp01, rand, choice, chance, TAU } from './util.js';
 import { ITEMS, weaponDamage, armorDef } from './data/items.js';
 import { SKILL_MAP, ARTS } from './data/skills.js';
 
-const _v1 = new THREE.Vector3(), _v2 = new THREE.Vector3(), _v3 = new THREE.Vector3();
+const _v1 = new Vec3(), _v2 = new Vec3(), _v3 = new Vec3();
 
 export class Player {
   constructor(game, appearance = {}, name = 'Ronin', origin = 'swordsmith') {
@@ -37,8 +38,8 @@ export class Player {
     this.recalcStats(true);
     this.hp = this.maxHp; this.stamina = this.maxStamina; this.spirit = 0;
     // ---- transform ----
-    this.pos = new THREE.Vector3(0, 8, 148);
-    this.vel = new THREE.Vector3();
+    this.pos = new Vec3(0, 0, 148);
+    this.vel = new Vec3();
     this.yaw = Math.PI;
     this.grounded = false; this.coyote = 0;
     this.swimming = false;
@@ -49,7 +50,7 @@ export class Player {
     this.attack = null;        // {track, idx, t, dur, hitDone, heavy, riposte, lunge}
     this.comboIdx = 0; this.comboTimer = 0;
     this.blocking = false; this.blockHeldAt = -99; this.blockPressedAt = -99;
-    this.iFrames = 0; this.rollT = 0; this.rollDir = new THREE.Vector3();
+    this.iFrames = 0; this.rollT = 0; this.rollDir = new Vec3();
     this.hitT = 0; this.staggerT = 0;
     this.riposteTimer = 0;
     this.sprintDelay = 0;
@@ -65,26 +66,27 @@ export class Player {
     this._buildRig();
   }
 
-  // ================= rig =================
+  // ================= rig (2D sprite actor) =================
   _buildRig() {
     const a = this.appearance;
-    const opts = {
-      build: 'human',
+    const pal = {
       skin: a.skin,
-      hairColor: 0x181210,
+      hair: 0x181210,
       hairStyle: a.hairStyle,
       face: a.face,
       armor: a.armorColor,
       trim: a.trimColor,
-      cloakColor: a.cloakColor,
+      cloth: a.armorColor,
+      cloak: a.cloakColor,
+      scarf: a.cloakColor,
       helmet: 'kasa',
       kasaColor: 0x8a7248,
       kimonoSleeves: true,
-      scale: a.gender === 'female' ? .95 : 1.02,
     };
-    this.rig = new Rig('human', opts);
-    this.game.scene.add(this.rig.root);
-    this.rig.root.position.copy(this.pos);
+    this.set = bakePlayer('ronin', pal, a.gender === 'female' ? .95 : 1.02);
+    this.rig = new SpriteActor(this.set, this.pos.x, this.pos.z, { yaw: this.yaw, maxSpeed: 7.4 });
+    this.rig.pos = this.pos;             // keep the shared reference (draw reads rig.pos)
+    this.rig.root.position = this.pos;
     this.equipWeaponMesh();
   }
   get center() { return _v3.copy(this.rig.root.position).setY(this.rig.root.position.y + 1); }
@@ -95,12 +97,11 @@ export class Player {
   equipWeaponMesh(secondary = null) {
     const wid = this.equipment.weapon;
     const w = ITEMS[wid];
-    const obj = makeWeapon(w.type, { wrap: this.appearance.trimColor, len: w.type === 'odachi' ? 1.45 : w.type === 'dual' ? .72 : 1.05 });
-    this.rig.setWeapon(obj, 'R', secondary);
+    this.rig.setWeapon({ type: w.type, rarity: w.rarity }, 'R', secondary ? { type: secondary.type || 'dual' } : null);
     this.currentWeaponType = w.type;
     // trail color per rarity
     const trailColor = { common: 0xbfe8ff, uncommon: 0x9fe87f, rare: 0x6fb7e8, legendary: 0xffcc55 }[w.rarity] || 0xbfe8ff;
-    if (this.game.trail) this.game.trail.mesh.material.uniforms.uColor.value.set(trailColor);
+    if (this.game.trail) this.game.trail.mesh.material.uniforms.uColor.value = trailColor;
   }
 
   // ================= stats =================
@@ -426,9 +427,13 @@ export class Player {
   _resolveFacing() {
     const t = this.lockTarget;
     if (t && t.alive) return Math.atan2(t.pos.x - this.pos.x, t.pos.z - this.pos.z);
-    const cam = this.game.camera;
-    const fwd = _v1.set(0, 0, -1).applyQuaternion(cam.quaternion);
-    return Math.atan2(fwd.x, fwd.z);
+    // 2D: face the cursor
+    const m = this.game.input.mouseWorld(this.game.gfx);
+    if (m) {
+      const dx = m.x - this.pos.x, dz = m.y - this.pos.z;
+      if (dx * dx + dz * dz > .4) return Math.atan2(dx, dz);
+    }
+    return this.yaw;
   }
   tryArt(slot) {
     const artId = this.arts[slot];
@@ -603,23 +608,20 @@ export class Player {
       if (this.hoT <= 0) this._hoT = 0;
     }
 
-    // ---- input -> wish direction (camera relative) ----
-    const camYaw = g.camYaw ?? 0;
+    // ---- input -> wish direction (screen-relative: top-down 2D) ----
     let ix = 0, iz = 0;
     const gp = g.input.pollGamepad?.() || null;
     if (input.enabled) {
-      if (input.isDown('KeyW')) iz -= 1;
-      if (input.isDown('KeyS')) iz += 1;
-      if (input.isDown('KeyA')) ix -= 1;
-      if (input.isDown('KeyD')) ix += 1;
+      if (input.isDown('KeyW') || input.isDown('ArrowUp')) iz -= 1;
+      if (input.isDown('KeyS') || input.isDown('ArrowDown')) iz += 1;
+      if (input.isDown('KeyA') || input.isDown('ArrowLeft')) ix -= 1;
+      if (input.isDown('KeyD') || input.isDown('ArrowRight')) ix += 1;
       if (gp) { ix += gp.moveX; iz += gp.moveY; }
     }
     const wish = _v2.set(0, 0, 0);
     if (ix || iz) {
       const len = Math.hypot(ix, iz);
-      ix /= len; iz /= len;
-      const sin = Math.sin(camYaw), cos = Math.cos(camYaw);
-      wish.set(ix * cos + iz * sin, 0, -ix * sin + iz * cos);
+      wish.set(ix / len, 0, iz / len);
     }
     const moving = wish.lengthSq() > .01;
 
@@ -644,7 +646,7 @@ export class Player {
         if (this.ownedItems[id]) this.useItem(id);
         else g.ui.hint('No healing sake left!');
       }
-      if (input.wasPressed('KeyV')) this.toggleLock(camera);
+      if (input.wasPressed('KeyV')) this.toggleLock();
       if (gp?.map) g.ui.toggleMap?.();
     } else {
       this.blocking = false;
@@ -661,8 +663,7 @@ export class Player {
     }
 
     // ---- movement ----
-    const groundY = world.groundAt(this.pos.x, this.pos.z);
-    this.swimming = groundY < -0.3 && !world.inDungeon(this.pos.x, this.pos.z);
+    this.swimming = world.inWater(this.pos.x, this.pos.z);
     let speed = 4.4 * this.speedMult;
     const sprintHeld = (input.isDown('ShiftLeft') || input.isDown('ShiftRight') || gp?.sprint) && moving && this.stamina > 0 && !this.blocking && this.state !== 'attack';
     if (sprintHeld) {
@@ -821,7 +822,8 @@ export class Player {
       if (this._stepT <= 0) {
         this._stepT = 2.2;
         if (!this.has('silent_step')) {
-          const surf = gy < .8 ? 'step_grass' : gy > 30 ? (g.region?.id === 'snow' ? 'step_snow' : 'step_stone') : 'step_dirt';
+          const hh = world.heightAt(this.pos.x, this.pos.z);
+          const surf = hh < .8 ? 'step_grass' : hh > 30 ? (g.region?.id === 'snow' ? 'step_snow' : 'step_stone') : 'step_dirt';
           g.audio.playAt(surf, this.pos, { vol: sprintHeld ? 1 : .6 });
         }
       }
@@ -842,33 +844,32 @@ export class Player {
     this.rig.root.rotation.y = this.yaw;
     this.rig.update(dt, g.time);
 
-    // ---- trail update ----
+    // ---- trail update (blade tip is already world-space) ----
     if (g.trail) {
-      const tip = this.rig.bladeTip;
-      if (tip) {
-        tip.getWorldPosition(_v1);
-        const mid = this.rig.bones?.handR ? _v2.set(0, 0, 0) : null;
-        g.trail.update(dt, this._trailOn ? _v1 : null, null);
-      }
+      const tip = this._trailOn ? this.rig.bladeTip : null;
+      g.trail.update(dt, tip, null);
     }
   }
   isAnimatingSpecial() { return false; }
 
-  toggleLock(camera) {
+  draw(ctx, gfx) { this.rig.draw(ctx, gfx); }
+
+  toggleLock() {
     const g = this.game;
     if (this.lockTarget) { this.lockTarget = null; return; }
-    // find best target: nearest enemy in front within 30
-    const camFwd = _v1.set(0, 0, -1).applyQuaternion(camera.quaternion).setY(0).normalize();
+    // find best target: nearest enemy near the cursor (or in front) within 34
+    const m = g.input.mouseWorld(g.gfx);
+    let aimX = this.pos.x + Math.sin(this.yaw) * 10, aimZ = this.pos.z + Math.cos(this.yaw) * 10;
+    if (m) { aimX = m.x; aimZ = m.y; }
     let best = null, bestScore = -1;
     for (const e of g.enemies) {
       if (!e.alive || e.hidden) continue;
-      const to = _v2.subVectors(e.pos, this.pos).setY(0);
-      const d = to.length();
+      const to = _v2.subVectors(e.pos, this.pos);
+      const d = Math.hypot(to.x, to.z);
       if (d > 34) continue;
-      to.normalize();
-      const dot = to.dot(camFwd);
-      if (dot < .3) continue;
-      const score = dot * 2 - d / 30;
+      const aimD = Math.hypot(e.pos.x - aimX, e.pos.z - aimZ);
+      if (aimD > 7) continue;
+      const score = 2 - aimD / 8 - d / 40;
       if (score > bestScore) { bestScore = score; best = e; }
     }
     this.lockTarget = best;
@@ -901,8 +902,9 @@ export class Player {
     this.ownedWeapons = d.ownedWeapons; this.ownedItems = d.ownedItems; this.ownedGear = d.ownedGear || {};
     this.equipment = d.equipment; this.arts = d.arts; this.quickSlots = d.quickSlots;
     this.hp = d.hp; this.stamina = d.stamina; this.spirit = d.spirit || 0; this.reviveUsed = d.reviveUsed;
-    this.pos.set(d.pos.x, d.pos.y, d.pos.z);
-    this.rig.root.position.copy(this.pos);
+    this.pos.set(d.pos.x, 0, d.pos.z);
+    this.rig.pos = this.pos;
+    this.rig.root.position = this.pos;
     this.recalcStats(true);
     this.hp = d.hp;
     this.equipWeaponMesh();

@@ -1,6 +1,5 @@
 import { installGlobals } from './stubs.mjs';
 installGlobals();
-const THREE = await import('../../vendor/three.module.js');
 const R = '../../src/';
 let fails = 0;
 const ok = (c, l, e='') => { if (!c) { fails++; console.log('FAIL:', l, e); } };
@@ -21,6 +20,8 @@ function autoStub(name = 'stub') {
   });
 }
 
+const { Gfx } = await import(R + 'gfx.js');
+const { Vec3 } = await import(R + 'vec.js');
 const { Game } = await import(R + 'game.js');
 const { World } = await import(R + 'world.js');
 const { Weather } = await import(R + 'weather.js');
@@ -38,19 +39,17 @@ const { ITEMS } = await import(R + 'data/items.js');
 // ---------- S1 boot ----------
 console.log('S1 boot…');
 const game = new Game(document.getElementById('game-canvas'));
-game.scene = new THREE.Scene();
-game.camera = new THREE.PerspectiveCamera(62, 16/9, .1, 1100);
-game.renderer = autoStub('renderer');
+game.gfx = new Gfx(game.canvas);
 game.audio = new AudioSys();
 game.input = new Input(game.canvas);
-game.fx = new FX(game.scene, document.getElementById('app'), game.camera);
-game.projectiles = new ProjectilePool(game.scene, game.fx);
+game.fx = new FX(game.gfx, document.getElementById('app'));
+game.projectiles = new ProjectilePool(game.gfx, game.fx);
 game.projectiles.onHit = (p, t) => game._projectileHit(p, t);
-game.trail = new SwordTrail(game.scene, 0xbfe8ff);
+game.trail = new SwordTrail(game.gfx, 0xbfe8ff);
 game.ui = new UI(game);
-game.world = new World(game.scene);
+game.world = new World();
 await game.world.build(() => {});
-game.weather = new Weather(game.scene, game.camera, game.renderer);
+game.weather = new Weather(game.gfx);
 ok(game.ui && game.world && game.weather, 'S1 subsystems');
 
 let now = 0;
@@ -201,7 +200,7 @@ game.weather.setWeather('clear', true);
 
 // ---------- S9 FX + projectiles ----------
 console.log('S9 fx…');
-const V = (x, y, z) => new THREE.Vector3(x, y, z);
+const V = (x, y, z) => new Vec3(x, y, z);
 const fp = pl.pos;
 try {
   game.fx.spawnBurst(V(fp.x, fp.y+1, fp.z), { count: 10, color: 0xff0000, speed: 3 });
