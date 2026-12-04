@@ -1,37 +1,45 @@
 // ============================================================
-// gfx.js — the strictly-2D renderer core.
-// Canvas2D only: fixed top-down camera with smooth follow,
-// painter's-algorithm depth sorting, a half-res lighting
-// composite (day/night darkness + lantern light pools),
-// additive glow pass, screen shake and full-screen flashes.
-// No WebGL, no 3D, no perspective — ever.
+// gfx.js — the strictly-2D side-scrolling renderer core.
+// Canvas2D only: smooth-follow camera, parallax layers, depth-sorted
+// world sprites, half-res lighting buffer, mood tints, flashes.
+// No WebGL, no meshes, no perspective. World y is UP.
 // ============================================================
 import { clamp, damp } from './util.js';
+import { css } from './vec.js';
 
-export class Camera2D {
+export class SideCam {
   constructor() {
-    this.x = 0; this.z = 0;           // camera center in world units
-    this.zoom = 26;                    // screen px per world unit
-    this.targetZoom = 26;
+    this.x = 0; this.y = 0;           // camera center in world units
+    this.zoom = 34;                   // screen px per world unit
+    this.targetZoom = 34;
     this.shakeMag = 0; this.shakeT = 0; this.shakeDur = 1;
-    this._sx = 0; this._sy = 0;        // shake offset (screen px)
-    this.lookX = 0; this.lookZ = 0;    // look-ahead offset applied at draw time
+    this._sx = 0; this._sy = 0;       // shake offset (screen px)
+    this.lookX = 0; this.lookY = 0;   // look-ahead offset (world units)
+    this.minY = -8; this.maxY = 400;  // vertical clamp for the camera
+    this.bounds = null;               // optional {x0,x1} horizontal clamp
   }
   shake(mag, dur = .35) {
     if (mag >= this.shakeMag || this.shakeT <= 0) { this.shakeMag = mag; this.shakeDur = dur; this.shakeT = dur; }
   }
-  update(dt, tx, tz, lookX = 0, lookZ = 0) {
-    // smooth follow (frame-rate independent) — guarded against stray NaN/undefined
+  update(dt, tx, ty, lookX = 0, lookY = 0) {
     if (!Number.isFinite(tx)) tx = this.x;
-    if (!Number.isFinite(tz)) tz = this.z;
+    if (!Number.isFinite(ty)) ty = this.y;
     if (!Number.isFinite(lookX)) lookX = 0;
-    if (!Number.isFinite(lookZ)) lookZ = 0;
+    if (!Number.isFinite(lookY)) lookY = 0;
     if (!Number.isFinite(this.x)) this.x = tx;
-    if (!Number.isFinite(this.z)) this.z = tz;
-    this.x = damp(this.x, tx + lookX, 7, dt);
-    this.z = damp(this.z, tz + lookZ, 7, dt);
+    if (!Number.isFinite(this.y)) this.y = ty;
+    this.x = damp(this.x, tx + lookX, 6.5, dt);
+    this.y = damp(this.y, ty + lookY * .6, 5, dt);
     this.zoom = damp(this.zoom, this.targetZoom, 4, dt);
-    this.lookX = lookX; this.lookZ = lookZ;
+    this.lookX = lookX; this.lookY = lookY;
+    // vertical soft clamp: keep the player comfortably on screen
+    const lo = this.minY, hi = this.maxY;
+    if (this.y < lo) this.y = damp(this.y, lo, 8, dt);
+    if (this.y > hi) this.y = damp(this.y, hi, 8, dt);
+    if (this.bounds) {
+      const half = this._halfW();
+      this.x = clamp(this.x, this.bounds.x0 + half, this.bounds.x1 - half);
+    }
     if (this.shakeT > 0) {
       this.shakeT -= dt;
       const k = Math.max(0, this.shakeT / this.shakeDur);
@@ -41,83 +49,88 @@ export class Camera2D {
       if (this.shakeT <= 0) { this.shakeMag = 0; this._sx = this._sy = 0; }
     }
   }
-  snapTo(x, z) { if (Number.isFinite(x)) this.x = x; if (Number.isFinite(z)) this.z = z; }
+  snapTo(x, y) { if (Number.isFinite(x)) this.x = x; if (Number.isFinite(y)) this.y = y; }
+  _halfW() { return this.zoom ? (this._cw || 1280) / (2 * this.zoom) : 640; }
 }
 
 export class Gfx {
   constructor(canvas) {
     this.canvas = canvas;
     this.ctx = canvas.getContext('2d', { alpha: false });
-    this.cam = new Camera2D();
+    this.cam = new SideCam();
     this.w = 0; this.h = 0; this.dpr = 1;
-    // layers
-    this.groundFns = [];      // painted first (terrain, roads, water)
-    this.sortList = [];       // {y, fn} world entities, painter-sorted
-    this.glowFns = [];        // additive pass after lighting
-    this.overlayFns = [];     // screen-space (weather, flashes)
-    // lighting
+    // layer lists (callbacks receive (ctx, gfx))
+    this.bgFns = [];        // parallax sky/mountains — behind everything
+    this.worldFns = [];     // {d, fn} depth-sorted terrain/props/actors
+    this.glowFns = [];      // additive pass after lighting
+    this.overlayFns = [];   // screen-space (weather, vignette, flashes are separate)
+    this.lights = [];       // {x,y,r,color,intensity,flicker,resolved}
+    this.ambient = { r: 10, g: 14, b: 38, a: 0 };
+    this.tint = null;       // {color, alpha} mood wash
+    this.flash = { color: '#ffffff', a: 0, decay: 3 };
+    this.time = 0;
     this.lightCv = document.createElement('canvas');
     this.lightCtx = this.lightCv.getContext('2d');
-    this.lights = [];         // {x,z,r,color,intensity,flicker}
-    this.ambient = { r: 10, g: 14, b: 38, a: 0 };  // darkness color+alpha (0 = full day)
-    this.tint = null;         // optional {color:[r,g,b], alpha} multiply-ish tint for rain/fog moods
-    this.flash = { color: '#fff', a: 0, decay: 3 };
-    this.time = 0;
-    this._tmp = document.createElement('canvas');   // small scratch for sprite tinting
+    this._tmp = document.createElement('canvas');
     this._tmpCtx = this._tmp.getContext('2d');
     this.resize();
   }
 
   resize() {
-    this.dpr = Math.min(window.devicePixelRatio || 1, 1.75);
-    this.w = window.innerWidth; this.h = window.innerHeight;
-    this.canvas.width = Math.round(this.w * this.dpr);
-    this.canvas.height = Math.round(this.h * this.dpr);
-    this.canvas.style.width = this.w + 'px';
-    this.canvas.style.height = this.h + 'px';
-    // half-res lighting buffer is plenty and much cheaper
-    this.lightCv.width = Math.max(2, Math.round(this.w * this.dpr * .5));
-    this.lightCv.height = Math.max(2, Math.round(this.h * this.dpr * .5));
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const w = window.innerWidth, h = window.innerHeight;
+    this.dpr = dpr;
+    this.w = w; this.h = h;
+    this.canvas.width = Math.round(w * dpr);
+    this.canvas.height = Math.round(h * dpr);
+    this.canvas.style.width = w + 'px';
+    this.canvas.style.height = h + 'px';
+    this.cam._cw = this.canvas.width;
+    this.lightCv.width = Math.max(2, Math.round(w * dpr * .5));
+    this.lightCv.height = Math.max(2, Math.round(h * dpr * .5));
   }
 
-  // ---------- coordinate transforms ----------
   get pxPerUnit() { return this.cam.zoom * this.dpr; }
-  worldToScreen(x, z, out = { x: 0, y: 0 }) {
-    if (!Number.isFinite(x) || !Number.isFinite(z)) { out.x = 0; out.y = 0; return out; }
+
+  // ---------- coordinate transforms (world y is UP) ----------
+  worldToScreen(x, y, out = { x: 0, y: 0 }) {
+    if (!Number.isFinite(x) || !Number.isFinite(y)) { out.x = 0; out.y = 0; return out; }
     const c = this.cam;
     out.x = this.canvas.width * .5 + (x - c.x - c.lookX) * this.pxPerUnit + c._sx * this.dpr;
-    out.y = this.canvas.height * .5 + (z - c.z - c.lookZ) * this.pxPerUnit + c._sy * this.dpr;
+    out.y = this.canvas.height * .5 - (y - c.y - c.lookY) * this.pxPerUnit + c._sy * this.dpr;
     return out;
   }
   screenToWorld(sx, sy, out = { x: 0, y: 0 }) {
     if (!Number.isFinite(sx) || !Number.isFinite(sy)) { out.x = 0; out.y = 0; return out; }
     const c = this.cam;
     out.x = (sx - this.canvas.width * .5) / this.pxPerUnit + c.x + c.lookX;
-    out.y = (sy - this.canvas.height * .5) / this.pxPerUnit + c.z + c.lookZ;
+    out.y = (this.canvas.height * .5 - sy) / this.pxPerUnit + c.y + c.lookY;
     return out;
   }
-  // device-px → CSS-px screen position of a world point (for DOM overlays)
-  screenCss(x, z, out = { x: 0, y: 0 }) {
-    const p = this.worldToScreen(x, z, { x: 0, y: 0 });
+  screenCss(x, y, out = { x: 0, y: 0 }) {
+    const p = this.worldToScreen(x, y, { x: 0, y: 0 });
     out.x = p.x / this.dpr; out.y = p.y / this.dpr;
     return out;
   }
-  visible(x, z, r = 4) {
+  visible(x, y, r = 4) {
     const c = this.cam;
     const hw = this.canvas.width / (2 * this.pxPerUnit) + r;
     const hh = this.canvas.height / (2 * this.pxPerUnit) + r;
-    return Math.abs(x - c.x) < hw && Math.abs(z - c.z) < hh;
+    return Math.abs(x - c.x) < hw && Math.abs(y - c.y) < hh;
   }
 
   // ---------- layer registration ----------
-  ground(fn) { this.groundFns.push(fn); }
-  push(y, fn) { this.sortList.push({ y, fn }); }
+  bg(fn) { this.bgFns.push(fn); }
+  push(d, fn) { this.worldFns.push({ d, fn }); }
   glow(fn) { this.glowFns.push(fn); }
   overlay(fn) { this.overlayFns.push(fn); }
-  clearLayers() { this.groundFns.length = 0; this.sortList.length = 0; this.glowFns.length = 0; this.overlayFns.length = 0; this.lights.length = 0; }
+  clearLayers() {
+    this.bgFns.length = 0; this.worldFns.length = 0;
+    this.glowFns.length = 0; this.overlayFns.length = 0; this.lights.length = 0;
+  }
 
-  addLight(x, z, r, color = 0xffb066, intensity = 1, flicker = 0) {
-    const L = { x, z, r, color, intensity, flicker, ph: Math.random() * 10, resolved: r };
+  addLight(x, y, r, color = 0xffb066, intensity = 1, flicker = 0) {
+    const L = { x, y, r, color, intensity, flicker, ph: Math.random() * 10, resolved: r };
     this.lights.push(L);
     return L;
   }
@@ -134,12 +147,10 @@ export class Gfx {
     ctx.globalCompositeOperation = 'source-over';
     ctx.fillStyle = '#05070d';
     ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
-    this._tmp.width = 96; this._tmp.height = 96;
-    for (const fn of this.groundFns) fn(ctx, this);
-    this.sortList.sort((a, b) => a.y - b.y);
-    for (const it of this.sortList) it.fn(ctx, this);
+    for (const fn of this.bgFns) fn(ctx, this);
+    this.worldFns.sort((a, b) => a.d - b.d);
+    for (const it of this.worldFns) it.fn(ctx, this);
     this._compositeLighting(ctx, dt);
-    // mood tint (rain / snow / dusk / night)
     if (this.tint && this.tint.alpha > .005) {
       ctx.globalAlpha = this.tint.alpha;
       ctx.fillStyle = this.tint.color;
@@ -149,10 +160,9 @@ export class Gfx {
     ctx.globalCompositeOperation = 'lighter';
     for (const fn of this.glowFns) fn(ctx, this);
     ctx.globalCompositeOperation = 'source-over';
-    // full-screen flash (lightning, parries)
     if (this.flash.a > 0.004) {
-      ctx.globalAlpha = this.flash.a;
-      ctx.fillStyle = this.flash.color;
+      ctx.globalAlpha = Math.min(1, this.flash.a);
+      ctx.fillStyle = css(this.flash.color);
       ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
       ctx.globalAlpha = 1;
       this.flash.a = Math.max(0, this.flash.a - this.flash.decay * dt * Math.max(.35, this.flash.a));
@@ -174,11 +184,11 @@ export class Gfx {
     }
     // punch light holes (destination-out) in half-res space
     lc.globalCompositeOperation = 'destination-out';
-    const scale = LW / this.canvas.width; // lightCv is half of the dpr-scaled main canvas
+    const scale = LW / this.canvas.width;
     const tmp = { x: 0, y: 0 };
     for (const L of this.lights) {
-      if (!this.visible(L.x, L.z, L.r + 2)) continue;
-      this.worldToScreen(L.x, L.z, tmp);
+      if (!this.visible(L.x, L.y, (L.resolved ?? L.r) + 2)) continue;
+      this.worldToScreen(L.x, L.y, tmp);
       const sx = tmp.x * scale, sy = tmp.y * scale;
       const sr = (L.resolved ?? L.r) * this.pxPerUnit * scale;
       if (sx < -sr || sy < -sr || sx > LW + sr || sy > LH + sr) continue;
@@ -192,16 +202,15 @@ export class Gfx {
       lc.beginPath(); lc.arc(sx, sy, sr, 0, 7); lc.fill();
     }
     lc.globalCompositeOperation = 'source-over';
-    // composite the darkness over the scene
     ctx.globalCompositeOperation = 'source-over';
     ctx.imageSmoothingEnabled = true;
     ctx.drawImage(this.lightCv, 0, 0, this.canvas.width, this.canvas.height);
     ctx.imageSmoothingEnabled = false;
-    // warm colored bloom for each light (additive, half-res buffer reused)
+    // warm colored bloom (additive, same half-res buffer)
     lc.clearRect(0, 0, LW, LH);
     for (const L of this.lights) {
-      if (!this.visible(L.x, L.z, L.r + 2)) continue;
-      this.worldToScreen(L.x, L.z, tmp);
+      if (!this.visible(L.x, L.y, (L.resolved ?? L.r) + 2)) continue;
+      this.worldToScreen(L.x, L.y, tmp);
       const sx = tmp.x * scale, sy = tmp.y * scale;
       const sr = (L.resolved ?? L.r) * this.pxPerUnit * scale * .8;
       let inten = L.intensity;
@@ -218,17 +227,15 @@ export class Gfx {
     ctx.globalCompositeOperation = 'source-over';
   }
 
-  // ---------- sprite tinting helper (hit flash) ----------
-  // Draws a sprite sheet region, optionally tinted white/red via a scratch canvas.
-  blit(ctx, sheet, sx, sy, sw, sh, dx, dy, dw, dh, tint = null, flip = false) {
+  // sprite blit with optional horizontal mirror + tint pass
+  blit(ctx, sheet, sx, sy, sw, sh, dx, dy, dw, dh, flip = false, tint = null) {
     if (tint) {
       const t = this._tmpCtx;
       t.setTransform(1, 0, 0, 1, 0, 0);
       t.clearRect(0, 0, this._tmp.width, this._tmp.height);
-      t.globalCompositeOperation = 'source-over';
       t.drawImage(sheet, sx, sy, sw, sh, 0, 0, sw, sh);
       t.globalCompositeOperation = 'source-atop';
-      t.fillStyle = tint;
+      t.fillStyle = css(tint);
       t.fillRect(0, 0, sw, sh);
       t.globalCompositeOperation = 'source-over';
       ctx.save();

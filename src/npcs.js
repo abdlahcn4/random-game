@@ -1,73 +1,52 @@
 // ============================================================
-// npcs.js — friendly NPCs: 2D sprite actors with idle life,
-// facing, bows and interaction hooks. No 3D.
+// npcs.js — villagers, merchants, the fox and the cat.
+// Side-view idle animation, cages, dialogue hooks.
 // ============================================================
-import { NPC_DEFS } from './data/quests.js';
+import { bakeChar, CHARS } from './sprites.js';
 import { SpriteActor } from './actor.js';
-import { bakePlayer, getProp } from './sprites.js';
-import { Vec3 } from './vec.js';
-import { clamp, dampAngle, rand, chance } from './util.js';
+import { rand } from './util.js';
 
-const NPC_RIGS = {
-  elder: { char: 'elder', scale: .92 },
-  genzo: { char: 'genzo', scale: 1.12 },
-  akemi: { char: 'akemi', scale: .95 },
-  kitsune_spirit: { char: 'kitsune_spirit', scale: 1, glow: true },
-  hunter_chief: { char: 'hunter_chief', scale: 1.08 },
-  gravedigger: { char: 'gravedigger', scale: .95 },
-  child: { char: 'child', scale: .68 },
-  monk: { char: 'monk', scale: 1.02 },
-  guard: { char: 'guard', scale: 1.02, weapon: 'spear' },
-  hunter: { char: 'hunter', scale: .95 },
+export const NPC_RIGS = {
+  elder: { char: 'elder', scale: .95 },
+  elder2: { char: 'monk', scale: 1 },
+  merchant: { char: 'merchant', scale: 1 },
+  kitsune: { char: 'kitsune', scale: .9, glow: true },
+  cagedHunter: { char: 'hunter', scale: 1 },
+  cagedHunter2: { char: 'elder', scale: .95 },
+  guard: { char: 'guard', scale: 1 },
 };
 
 export class NPC {
-  constructor(game, id, x, z, yaw = 0) {
+  constructor(game, id, x, y, opts = {}) {
     this.game = game;
     this.id = id;
-    this.def = NPC_DEFS[id] || { name: id, jp: '', portrait: '人' };
-    this.pos = new Vec3(x, 0, z);
-    this.baseYaw = yaw;
-    this.yaw = yaw;
-    this.radius = .45;
-    this.isPlayer = false;
-    const ro = NPC_RIGS[id] || NPC_RIGS.guard;
-    this.set = bakePlayer(ro.char);
-    this.rig = new SpriteActor(this.set, x, z, { yaw, build: 'human', glowEyes: !!ro.glow });
-    this.rig.pos = this.pos;   // shared reference so draws follow the NPC
-    if (ro.weapon) this.rig.setWeapon({ type: ro.weapon }, 'R');
-    if (ro.glow) this.rig.aura = 0xff8844;
-    this.float = !!ro.glow;
-    this.bowT = rand(4, 12);
-    this.trapped = id === 'hunter' && !game.quests.flags.hunterFreed;
-    this.mochi = null;
+    this.isNPC = true;
+    const rig = NPC_RIGS[id] || NPC_RIGS.guard;
+    this.rigDef = rig;
+    this.pos = { x, y };
+    this.set = bakeChar(rig.char, {}, rig.scale);
+    this.actor = new SpriteActor(this.set, x, y, { facing: opts.facing || 1, maxSpeed: 0 });
+    this.actor.noGravity = true;
+    this.trapped = !!opts.trapped;
+    this.cageId = opts.cageId || null;
+    this.float = !!rig.glow;
+    this.baseYaw = 0;
+    this.talked = false;
+    this.floatPhase = rand(0, 6);
   }
-  get center() { return new Vec3(this.pos.x, this.pos.y + 1, this.pos.z); }
-  get alive() { return true; }
-
+  get center() { return { x: this.pos.x, y: this.pos.y + .9 }; }
   update(dt, game) {
-    const p = game.player;
-    const d = Math.hypot(p.pos.x - this.pos.x, p.pos.z - this.pos.z);
-    // face player when close
-    if (d < 7 && p.alive) {
-      const ty = Math.atan2(p.pos.x - this.pos.x, p.pos.z - this.pos.z);
-      this.yaw = dampAngle(this.yaw, ty, 3, dt);
-    } else if (d >= 7) {
-      this.yaw = dampAngle(this.yaw, this.baseYaw, 1, dt);
+    if (this.float) {
+      this.pos.y += Math.sin(game.time * 1.8 + this.floatPhase) * .5 * dt;
+      this.actor.pos.y = this.pos.y;
     }
-    // occasional bow / gesture
-    this.bowT -= dt;
-    if (this.bowT <= 0 && !this.rig.isAnimating()) {
-      this.bowT = rand(8, 20);
-      if (chance(.4)) this.rig.play('bow', 2);
-    }
-    this.rig.move.speed = 0;
-    this.rig.pos.y = this.float ? .3 + Math.sin(game.time * 1.6) * .12 : 0;
-    this.rig.root.rotation.y = this.yaw;
-    this.rig.update(dt, game.time);
+    this.actor.update(dt, game.time);
   }
-
   draw(ctx, gfx) {
-    this.rig.draw(ctx, gfx);
+    if (this.float) gfx.addLight(this.pos.x, this.pos.y + 1, 4, 0xff8844, .5, .4);
+    this.actor.draw(ctx, gfx);
   }
 }
+
+// static interactable critters (cat on the shrine, cages)
+export const CRITTER_PROPS = { cat: 'cat', cage: 'trapCage' };

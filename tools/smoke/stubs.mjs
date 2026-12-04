@@ -1,90 +1,104 @@
-// Universal browser stubs for headless smoke testing
-const noop = () => {};
+// ============================================================
+// stubs.mjs — minimal DOM/window stubs so the real game modules
+// run headlessly under Node with @napi-rs/canvas for baking.
+// ============================================================
+import { createCanvas } from '@napi-rs/canvas';
 
-function makeCtx2d() {
-  const grad = { addColorStop: noop };
-  const store = {};
-  return new Proxy(store, {
-    get(t, k) {
-      if (k === 'createLinearGradient' || k === 'createRadialGradient' || k === 'createPattern') return () => grad;
-      if (k === 'measureText') return () => ({ width: 10 });
-      if (k === 'getImageData') return (x, y, w, h) => ({ data: new Uint8ClampedArray((w || 1) * (h || 1) * 4), width: w || 1, height: h || 1 });
-      if (k === 'createImageData') return (w, h) => ({ data: new Uint8ClampedArray(w * h * 4), width: w, height: h });
-      if (k in t) return t[k];
-      return noop;
-    },
-    set(t, k, v) { t[k] = v; return true; }
-  });
+export function makeCanvas(w = 300, h = 150) {
+  const cv = createCanvas(w, h);
+  cv.style = {};
+  cv.addEventListener = () => {};
+  cv.removeEventListener = () => {};
+  cv.getBoundingClientRect = () => ({ left: 0, top: 0, width: w, height: h, right: w, bottom: h });
+  return cv;
 }
 
-export function makeEl(tag = 'div') {
-  const store = { tagName: (tag || 'div').toUpperCase(), children: [], value: '', checked: false, disabled: false };
-  const handler = {
-    get(t, k) {
-      if (typeof k === 'symbol') return t[k];
-      if (k === 'style') return (t.style ||= new Proxy({}, { get: (s, kk) => (typeof kk === 'symbol' ? undefined : ''), set: () => true }));
-      if (k === 'classList') return (t.classList ||= { add: noop, remove: noop, toggle: noop, contains: () => false });
-      if (k === 'dataset') return (t.dataset ||= {});
-      if (k === 'children') return t.children;
-      if (k === 'parentElement' || k === 'parentNode') return t.parentElement ||= makeEl('div');
-      if (k === 'getContext') return (type) => (type === '2d' ? makeCtx2d() : null);
-      if (k === 'querySelectorAll') return () => [];
-      if (k === 'querySelector') return () => makeEl();
-      if (k === 'getBoundingClientRect') return () => ({ left: 0, top: 0, right: 800, bottom: 600, width: 800, height: 600 });
-      if (k === 'addEventListener' || k === 'removeEventListener' || k === 'appendChild' || k === 'remove' || k === 'setAttribute' || k === 'getAttribute' || k === 'focus' || k === 'click' || k === 'blur' || k === 'insertBefore' || k === 'append' || k === 'prepend' || k === 'removeChild' || k === 'scrollIntoView' || k === 'setPointerCapture' || k === 'releasePointerCapture') return t['_' + String(k)] ||= noop;
-      if (k === 'width' || k === 'height') return t[k] ?? 256;
-      if (k in t) return t[k];
-      return undefined;
-    },
-    set(t, k, v) { t[k] = v; return true; },
-    has() { return true; }
-  };
-  return new Proxy(store, handler);
+export class StubEl {
+  constructor(id = '') {
+    this.id = id;
+    this.style = {};
+    this.dataset = {};
+    this.children = [];
+    this.textContent = '';
+    this._innerHTML = '';
+    this.value = '';
+    this.checked = false;
+    this.offsetWidth = 100;
+    this.classList = {
+      _s: new Set(),
+      add: (...c) => c.forEach(x => this.classList._s.add(x)),
+      remove: (...c) => c.forEach(x => this.classList._s.delete(x)),
+      toggle: (c, f) => { if (f === undefined) { this.classList._s.has(c) ? this.classList._s.delete(c) : this.classList._s.add(c); } else if (f) this.classList._s.add(c); else this.classList._s.delete(c); },
+      contains: c => this.classList._s.has(c),
+    };
+  }
+  set innerHTML(v) { this._innerHTML = v; this.children = []; }
+  get innerHTML() { return this._innerHTML; }
+  appendChild(c) { this.children.push(c); return c; }
+  removeChild(c) { const i = this.children.indexOf(c); if (i >= 0) this.children.splice(i, 1); }
+  remove() {}
+  addEventListener() {}
+  removeEventListener() {}
+  querySelector() { return new StubEl(); }
+  querySelectorAll() { return []; }
+  getBoundingClientRect() { return { left: 0, top: 0, width: 100, height: 40 }; }
+  focus() {}
+  click() {}
 }
 
-const els = new Map();
 export function installGlobals() {
+  const els = new Map();
+  const gameCanvas = makeCanvas(1280, 720);
+  const createCanvasEl = makeCanvas(220, 300);
+  els.set('game', gameCanvas);
+  els.set('create-canvas', createCanvasEl);
+
   const document = {
-    getElementById: (id) => { if (!els.has(id)) els.set(id, makeEl('div')); return els.get(id); },
-    createElement: (tag) => makeEl(tag),
-    createElementNS: (ns, tag) => makeEl(tag),
-    querySelector: () => makeEl(),
-    querySelectorAll: () => [],
-    addEventListener: noop, removeEventListener: noop,
-    body: makeEl('body'), documentElement: makeEl('html'),
-    pointerLockElement: null, fullscreenElement: null, hidden: false,
-    exitPointerLock: noop
+    createElement(tag) {
+      if (tag === 'canvas') return makeCanvas();
+      return new StubEl();
+    },
+    createElementNS(ns, tag) {
+      if (tag === 'canvas' || tag === 'svg') return makeCanvas();
+      return new StubEl();
+    },
+    getElementById(id) {
+      if (!els.has(id)) els.set(id, new StubEl(id));
+      return els.get(id);
+    },
+    querySelector() { return new StubEl(); },
+    querySelectorAll() { return []; },
+    body: new StubEl('body'),
+    documentElement: new StubEl('html'),
+    addEventListener() {},
+    removeEventListener() {},
   };
-  const win = {
-    innerWidth: 1280, innerHeight: 720, devicePixelRatio: 1,
-    addEventListener: noop, removeEventListener: noop,
-    requestAnimationFrame: (cb) => setTimeout(() => cb(Date.now()), 16),
-    cancelAnimationFrame: clearTimeout,
-    matchMedia: () => ({ matches: false, addEventListener: noop, addListener: noop }),
-    location: { href: 'http://localhost/', protocol: 'http:' },
-    navigator: { userAgent: 'node', maxTouchPoints: 0, getGamepads: () => [] },
-    localStorage: (() => { const m = new Map(); return { getItem: k => m.has(k) ? m.get(k) : null, setItem: (k, v) => m.set(k, String(v)), removeItem: k => m.delete(k), clear: () => m.clear() }; })(),
-    performance: { now: () => Date.now() },
-    AudioContext: undefined, webkitAudioContext: undefined,
-    setTimeout, clearTimeout, setInterval, clearInterval,
-    console
+
+  const store = new Map();
+  const localStorage = {
+    getItem: k => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => store.set(k, String(v)),
+    removeItem: k => store.delete(k),
+    clear: () => store.clear(),
   };
+
   globalThis.document = document;
-  globalThis.window = win;
-  Object.defineProperty(globalThis, 'navigator', { value: win.navigator, configurable: true, writable: true });
-  globalThis.localStorage = win.localStorage;
-  globalThis.requestAnimationFrame = win.requestAnimationFrame;
-  globalThis.cancelAnimationFrame = win.cancelAnimationFrame;
-  globalThis.matchMedia = win.matchMedia;
-  globalThis.HTMLElement = class {};
-  globalThis.Image = class { set src(v) { this._src = v; } };
-  return { document, win };
+  globalThis.localStorage = localStorage;
+  globalThis.window = globalThis;
+  globalThis.innerWidth = 1280;
+  globalThis.innerHeight = 720;
+  globalThis.devicePixelRatio = 1;
+  globalThis.addEventListener = () => {};
+  globalThis.removeEventListener = () => {};
+  globalThis.requestAnimationFrame = () => 0;
+  globalThis.cancelAnimationFrame = () => {};
+  globalThis.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
+  if (!globalThis.navigator) {
+    Object.defineProperty(globalThis, 'navigator', { value: { userAgent: 'node', maxTouchPoints: 0 }, configurable: true });
+  }
+  return { document, els, gameCanvas, createCanvasEl };
 }
 
-// a stub object where listed methods are no-ops and other reads are undefined/false
-export function methodStub(names, props = {}) {
-  const o = { ...props };
-  for (const n of names) o[n] = noop;
-  return o;
+export function methodStub(obj, name) {
+  if (typeof obj[name] !== 'function') obj[name] = () => {};
 }
-export { noop };

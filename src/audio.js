@@ -222,6 +222,10 @@ export class AudioSys {
         this._noise(t0, 2.2, .5 * vol, this.sfxBus, { type: 'lowpass', f: 300, q: .5 }, 60);
         this._noise(t0 + .05, .5, .3 * vol, this.sfxBus, { type: 'lowpass', f: 2000 }, 300);
         break;
+      case 'wave': this._noise(t0, .35, .2 * vol, this.sfxBus, { type: 'bandpass', f: 1200, q: 2 }, 600); this._osc('sine', 700, t0, .4, .1 * vol, this.sfxBus, 200); break;
+      case 'slam': this._noise(t0, .4, .3 * vol, this.sfxBus, { type: 'lowpass', f: 300, q: 1 }, 80); this._osc('sine', 90, t0, .3, .2 * vol, this.sfxBus, -40); break;
+      case 'bow': this._noise(t0, .1, .14 * vol, this.sfxBus, { type: 'bandpass', f: 1600, q: 2 }, 700); break;
+      case 'shard': this._noise(t0, .2, .12 * vol, this.sfxBus, { type: 'highpass', f: 2200 }, 5000); break;
       case 'iai': this._noise(t0, .1, .3 * vol, this.sfxBus, { type: 'bandpass', f: 3000, q: 1.5 }, 500); this._osc('sine', 2400, t0, .25, .12 * vol, this.sfxBus); break;
       case 'storm': this._noise(t0, .9, .28 * vol, this.sfxBus, { type: 'bandpass', f: 700, q: .8 }, 2400); for (let i = 0; i < 5; i++) this._osc('triangle', 1200 + i * 300, t0 + i * .05, .2, .05 * vol, this.sfxBus); break;
       case 'telegraph': if (o.pos) D(this._osc('sine', 300, t0, .3, .07 * vol, dest, 200)); break;
@@ -538,6 +542,81 @@ export const TRACKS = {
     pad: [[0, 2], [0, 2], [0, 3], [0, 3], [-1, 2], [-1, 2], [1, 3], [1, 3]],
     melodyInstrument: 'flute',
     melody: [[[7, 3], [8, 3], [7, 2], [5, 6]], [[4, 3], [5, 3], [4, 2], [2, 6]], [[10, 4], [9, 2], [8, 4], [7, 4]], [[5, 2], [4, 2], [2, 4], [0, 8]]],
+    bells: true, density: .4,
+  },
+  bamboo: {
+    bpm: 74, root: 52, scale: IN, bars: 8,
+    drums: [[0, 0, 0, 0, 0, 0, 'b', 0], [0, 0, 0, 0, 0, 0, 0, 0]],
+    arp: [0, null, 2, null, 3, null, 2, null, 0, null, 4, null, 3, null, null, null],
+    bassProg: [0, 0, 3, 4, 0, 0, 2, 3],
+    melodyInstrument: 'flute',
+    melody: [
+      [[5, 3], [7, 2], [8, 3], [7, 4]],
+      [[10, 2], [9, 2], [7, 4], [5, 4]],
+      [[4, 3], [5, 3], [7, 2], [8, 6]],
+      [[7, 4], [5, 2], [2, 6], [0, 4]],
+    ],
+    pad: [[0, 2, 4], [-1, 2, 4], [0, 3, 5], [0, 2, 4]],
+    density: .3,
+  },
+  temple: {
+    bpm: 88, root: 48, scale: HIRAJO, bars: 8,
+    drums: [['T', 0, 0, 0, 'T', 0, 0, 0], ['T', 0, 't', 0, 'T', 0, 0, 't']],
+    arp: [0, 0, 3, 0, 4, 0, 3, 0, 0, 0, 5, 0, 4, 3, 0, null],
+    bassProg: [0, 0, -1, -1, 3, 3, 2, 2],
+    melodyInstrument: 'pluck',
+    melody: [
+      [[7, 2], [7, 2], [8, 4], [7, 2], [5, 2]],
+      [[4, 4], [5, 2], [4, 2], [2, 6]],
+      [[10, 3], [9, 3], [8, 2], [7, 2], [5, 4]],
+      [[7, 6], [5, 2], [4, 4], [0, 4]],
+    ],
+    pad: [[0, 2], [0, 2], [3, 5], [-1, 2]],
+    bells: true, density: .25,
+  },
+  snow: {
+    bpm: 58, root: 55, scale: YO, bars: 8,
+    drums: [[0, 0, 0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0, 0, 0]],
+    arp: [0, null, null, 2, null, null, 3, null, 4, null, null, 2, null, null, null, null],
+    bassProg: [0, 3, 4, 2, 0, 3, 4, 2],
+    melodyInstrument: 'flute',
+    melody: [
+      [[10, 4], [9, 4], [7, 6]],
+      [[5, 4], [7, 4], [9, 6]],
+      [[10, 2], [12, 2], [10, 2], [9, 2], [7, 6]],
+      [[4, 6], [2, 2], [0, 8]],
+    ],
+    pad: [[0, 2, 4], [1, 3, 5], [0, 2, 4], [-2, 2, 4]],
+    bells: true, density: .22,
+  },
+  castle: {
+    bpm: 96, root: 46, scale: PENT_MIN, bars: 8,
+    drums: [['T', 0, 't', 0, 'T', 0, 't', 0], ['T', 0, 't', 't', 'T', 0, 't', 0]],
+    arp: [0, 0, 0, 3, 0, 0, 4, 0, 0, 0, 0, 3, 5, 4, 3, 2],
+    bassProg: [0, 0, 0, 0, 3, 3, 4, 4],
+    melodyInstrument: 'pluck',
+    melody: [
+      [[7, 1], [7, 1], [8, 2], [7, 1], [5, 1], [4, 2]],
+      [[4, 2], [2, 2], [4, 4], [0, 4]],
+      [[7, 2], [9, 2], [10, 2], [9, 2], [8, 4]],
+      [[7, 4], [5, 4], [4, 6]],
+    ],
+    pad: [[0, 2], [0, 2], [3, 5], [0, 2]],
+    density: .2,
+  },
+  shadow: {
+    bpm: 80, root: 43, scale: HIRAJO, bars: 8,
+    drums: [['T', 0, 0, 0, 0, 0, 0, 0], ['T', 0, 0, 'T', 0, 0, 0, 0]],
+    arp: [0, null, null, null, 1, null, null, null, 0, null, null, null, 4, null, 3, null],
+    bassProg: [0, 0, 1, 1, -1, -1, 0, 0],
+    melodyInstrument: 'flute',
+    melody: [
+      [[7, 6], [8, 2], [7, 4]],
+      [[10, 4], [9, 4], [8, 6]],
+      [[7, 2], [6, 2], [5, 4], [4, 6]],
+      [[0, 8], [1, 4], [0, 8]],
+    ],
+    pad: [[0, 1], [0, 1], [-1, 0], [0, 1]],
     bells: true, density: .4,
   },
   victory: {

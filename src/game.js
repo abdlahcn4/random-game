@@ -1,1751 +1,1066 @@
 // ============================================================
-// game.js — the orchestrator: engine, states, loop, camera,
-// cinematics, quest engine, spawns, interactions, saves.
+// game.js — the heart: boot, state machine, region flow,
+// spawning, combat resolution, pickups, interaction, bosses,
+// checkpoints, save/load, camera direction, rendering order.
 // ============================================================
-import { World, REGIONS, SUBREGIONS, DUNGEON, WORLD } from './world.js';
-import { Weather } from './weather.js';
-import { FX, ProjectilePool, SwordTrail } from './effects.js';
+import { Gfx } from './gfx.js';
+import { clamp, clamp01, lerp, damp, rand, randInt } from './util.js';
+import { css } from './vec.js';
+import { World } from './world.js';
+import { bakeProp } from './props.js';
+import { ART_PER_UNIT } from './sprites.js';
 import { Player } from './player.js';
 import { Enemy } from './enemies.js';
-import { NPC } from './npcs.js';
+import { FX, SwordTrail, ProjectilePool } from './effects.js';
+import { Weather } from './weather.js';
 import { UI } from './ui.js';
-import { Input } from './input.js';
+import { Quests } from './quests.js';
+import { NPC } from './npcs.js';
 import { AudioSys } from './audio.js';
-import { Gfx } from './gfx.js';
-import { Vec3 } from './vec.js';
-import { Emitter, clamp, lerp, damp, dampAngle, rand, randInt, choice, chance, TAU, dist2D, easeInOut } from './util.js';
-import { CHAPTERS, SIDE_QUESTS, LORE_SHARDS, ACHIEVEMENTS, NPC_DEFS, DIALOGUE, TIPS } from './data/quests.js';
-import { ITEMS, getItem } from './data/items.js';
-import { BOSSES, ENEMIES, enemyScale } from './data/bestiary.js';
-import { hasAnySave, latestSlot, saveGame, loadGame, getMeta, deleteSave } from './save.js';
+import { Input } from './input.js';
+import { WEAPONS, ARMOR, BOSS_INTROS, STORY, NPC_LINES } from './data/defs.js';
+import { loadSettings, saveSettings, saveGame, loadGame, hasAnySave } from './save.js';
 
-const _v1 = new Vec3(), _v2 = new Vec3(), _v3 = new Vec3();
+const overlap = (a, b) => a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
 
-// extra spawn tables (quest-critical enemies added at runtime)
-const EXTRA_SPAWNS = [
-  { enemy: 'ninja', x: 240, z: 20, r: 20, region: 'bamboo' },
-  { enemy: 'ninja', x: 140, z: -10, r: 20, region: 'bamboo' },
-  { enemy: 'skeleton', x: DUNGEON.cave.x - 30, z: DUNGEON.cave.z + 10, r: 10, region: 'cave' },
-  { enemy: 'skeleton', x: DUNGEON.cave.x + 30, z: DUNGEON.cave.z + 10, r: 10, region: 'cave' },
-  { enemy: 'skeleton', x: DUNGEON.cave.x, z: DUNGEON.cave.z + 35, r: 10, region: 'cave' },
-  { enemy: 'golem', x: DUNGEON.cave.x + 25, z: DUNGEON.cave.z - 30, r: 10, region: 'cave' },
-];
-
-const MAIN_REGION_IDS = ['village', 'sakura', 'bamboo', 'shrine', 'snow', 'cave', 'castle', 'forest', 'throne'];
-
-export class Game extends Emitter {
+export class Game {
   constructor(canvas) {
-    super();
     this.canvas = canvas;
     this.state = 'boot';
-    this.inGame = false;
+    this.settings = loadSettings();
+    this.audio = new AudioSys();
+    this.gfx = new Gfx(canvas);
+    this.fx = new FX(this.gfx, document.body);
+    this.fx.settings.showDamage = this.settings.showDamage !== false;
+    this.fx.shakeScale = this.settings.shake ?? 1;
+    this.weather = new Weather(this.gfx);
+    this.world = new World();
+    this.trail = new SwordTrail(this.gfx);
+    this.projectiles = new ProjectilePool(this.gfx, this.fx);
+    this.projectiles.onHit = (proj, t) => this._projHit(proj, t);
+    this.input = new Input(this);
+    this.ui = new UI(this);
+    this.quests = new Quests(this);
+    this.player = null;
+    this.enemies = [];
+    this.npcs = [];
+    this.pickups = [];
     this.time = 0;
     this.playtime = 0;
-    this.inCombat = false;
-    this.uiOpen = false;
-    this.settings = { master: .8, music: .65, sfx: .85, sensitivity: 1, invertY: false, quality: 'high', difficulty: 'normal', showDamage: true, showFps: false, shake: 1, subtitles: true };
-    this.region = null;
-    this.discoveredRegions = [];
-    this.discoveredShrines = [];
-    this.openedChests = [];
-    this.bossesDefeated = [];
-    this.lastShrine = { x: 0, z: 152, id: 'shrine_village', name: 'Hinomura Shrine' };
-    this.enemies = [];
-    this.npcs = [];
-    this.trial = null;
-    this.bossFight = null;
-    this.cinematic = null;
-    this.cineFocus = null;
-    this._animLids = [];
-    this.hintQueue = [];
-    this._hudT = 0;
-    this._musicT = 0;
-    this._combatT = 0;
-    this._saveHintT = 0;
-  }
-
-  // ================= boot =================
-  async init() {
-    const canvas = this.canvas;
-    // strictly-2D renderer core — no WebGL, no 3D
-    this.gfx = new Gfx(canvas);
-
-    window.addEventListener('resize', () => this._resize());
-
-    this.audio = new AudioSys();
-    this.audio.setVolumes(this.settings);
-    this.input = new Input(canvas);
-    this.input.sensitivity = this.settings.sensitivity;
-    this.input.invertY = this.settings.invertY;
-
-    this.fx = new FX(this.gfx, document.getElementById('app'));
-    this.fx.settings.showDamage = this.settings.showDamage;
-    this.fx.settings.shakeScale = this.settings.shake;
-    this.projectiles = new ProjectilePool(this.gfx, this.fx);
-    this.projectiles.onHit = (p, target) => this._projectileHit(p, target);
-    this.trail = new SwordTrail(this.gfx, 0xbfe8ff);
-
-    this.ui = new UI(this);
-
-    // build world
-    this.ui.setLoading(true, .05, 'Painting the island…');
-    this.world = new World();
-    await this.world.build((p, label) => this.ui.setLoading(true, .05 + p * .85, label));
-    this.weather = new Weather(this.gfx);
-    this.weather.setQuality(this.settings.quality);
-    this.weather.timeOfDay = .74; // dusk for the menu
-    this.weather.setWeather('clear', true);
-    this.weather.onThunder = () => this.audio.sfx('thunder', { vol: .8, delay: 0 });
-    this.ui.setLoading(true, .95, 'Lighting lanterns…');
-    await new Promise(r => setTimeout(r, 30));
-    this.ui.setLoading(false);
-
-    // Ganrin's arena trigger inside the Emberdeep dungeon
-    const gx = DUNGEON.cave.x - 15, gz = DUNGEON.cave.z - 15;
-    this.world.interactables.push({ id: 'boss_ganrin', type: 'bossAltar', boss: 'ganrin', x: gx, z: gz, y: .2 });
-    // ring of standing stones around the arena (2D props)
-    for (let i = 0; i < 6; i++) {
-      const a = i / 6 * Math.PI * 2;
-      this.world.props.push({ kind: 'monolith', x: gx + Math.cos(a) * 9, z: gz + Math.sin(a) * 9, s: 1 + (i % 3) * .3, anim: 'none' });
-    }
-    this.world.props.sort((a, b) => a.z - b.z);
-
-    this.setState('menu');
-    this.ui.showScreen('menu');
-    document.getElementById('btn-continue').disabled = !this.hasSave;
-    this._startLoop();
-    // click to lock / advance dialogue
-    canvas.addEventListener('mousedown', () => {
-      this.audio.init(); this.audio.resume();
-      if (this.ui.dialogueOpen) { this.ui._dlgAdvance(); return; }
-      if (this.state === 'playing' && !this.ui.isOpen) this.input.requestLock();
-    });
-  }
-
-  _resize() {
-    this.gfx.resize();
-  }
-
-  setState(s) {
-    this.state = s;
-    this.inGame = (s === 'playing' || s === 'paused' || s === 'dead' || s === 'ending' || s === 'cinematic');
-  }
-
-  onScreenChange(name, showing) {
-    if (name === 'pause' && showing) this.audio.duck?.(.4, 1);
-    if (!this.ui.isOpen) {
-      this.input.enabled = this.state === 'playing' && !this.cinematic;
-      if (this.state === 'playing' && !this.cinematic && !this.ui.dialogueOpen) this.input.requestLock();
-      else this.input.exitLock();
-    } else {
-      this.input.exitLock();
-    }
-  }
-
-  // ================= menu / new game =================
-  get hasSave() { return latestSlot() !== null; }
-
-  startNewGame(opts) {
-    this.audio.init(); this.audio.resume();
-    this.ui.fade(true);
-    setTimeout(() => {
-      // fresh quests
-      this.quests = {
-        chapter: 0, step: 0,
-        side: {}, flags: {}, talked: {}, lore: [], achv: [],
-        counts: {},
-        stats: { kills: 0, goldEarned: 0, dmgDealt: 0, dmgTaken: 0, parries: 0, finishers: 0, distance: 0, playtime: 0 },
-      };
-      this.openedChests = [];
-      this.bossesDefeated = [];
-      this.discoveredRegions = [];
-      this.discoveredShrines = [];
-      this.player = new Player(this, opts.appearance, opts.name, opts.origin);
-      this.player.pos.set(2, this.world.groundAt(2, 150), 150);
-      this.player.yaw = Math.PI;
-      this.lastShrine = { x: 2, z: 152, id: 'shrine_village', name: 'Hinomura Shrine' };
-      this._resetWorldDynamics();
-      this._spawnNPCs();
-      this._buildEnemyTable();
-      this.weather.timeOfDay = .3; // morning
-      this.weather.setWeather('clear', true);
-      this.setState('playing');
-      this.ui.hideAllScreens();
-      document.getElementById('hud').classList.remove('hidden');
-      this.ui.updateHud();
-      this.ui.updateQuestTracker();
-      this.audio.music('village');
-      this.ui.fade(false);
-      this._showHint('<span class="key">WASD</span> move · <span class="key">Mouse</span> look · click to capture the mouse', 7000);
-      setTimeout(() => this._showHint('Speak with <b>Elder Sayo</b> by the shrine — <span class="key">E</span> to interact', 6000), 7000);
-      this.emit('newGame', {});
-      // prologue raiders arrive shortly
-      setTimeout(() => this._spawnPrologue(), 6000);
-      this._autosave();
-    }, 700);
-  }
-
-  continueGame() {
-    const slot = latestSlot();
-    if (!slot) { this.ui.toast('No Save Found', 'Begin a new journey.', 'quest'); return; }
-    const data = loadGame(slot);
-    if (!data) return;
-    this.audio.init(); this.audio.resume();
-    this.ui.setLoading(true, .3, 'Remembering…');
-    setTimeout(() => {
-      try {
-        this._applySaveData(data);
-        this.ui.setLoading(false);
-        this.setState('playing');
-        this.ui.hideAllScreens();
-        document.getElementById('hud').classList.remove('hidden');
-        this.ui.updateHud();
-        this.ui.updateQuestTracker();
-        this.ui.toast('Welcome Back', `${this.player.name} — Level ${this.player.level}`, 'loot');
-        this.audio.music(this.region?.music || 'explore');
-      } catch (e) {
-        console.error(e);
-        this.ui.setLoading(false);
-        this.ui.toast('Save Corrupted', 'The spirits could not read this journey.', 'quest');
-      }
-    }, 100);
-  }
-
-  _applySaveData(data) {
-    this.quests = data.quests;
-    this.openedChests = data.openedChests || [];
-    this.bossesDefeated = data.bossesDefeated || [];
-    this.discoveredRegions = data.discoveredRegions || [];
-    this.discoveredShrines = data.discoveredShrines || [];
-    this.lastShrine = data.lastShrine || this.lastShrine;
-    this.playtime = data.playtime || 0;
-    if (this.player) this._clearPlayer();
-    const opts = { appearance: data.player.appearance, name: data.player.name, origin: data.player.origin };
-    this.player = new Player(this, opts.appearance, data.player.name, data.player.origin);
-    this.player.deserialize(data.player);
-    this._resetWorldDynamics();
-    this._spawnNPCs();
-    this._buildEnemyTable();
-    this.weather.timeOfDay = data.timeOfDay ?? .5;
-    // apply world flags
-    const f = this.quests.flags;
-    if (f.gateOpen) this._openGate(true);
-    if (f.secretRevealed) { const it = this.world.interactables.find(i => i.id === 'portal_sanctuary'); if (it) it.disabled = false; }
-    // teleport
-    const p = data.player.pos;
-    this.player.pos.set(p.x, 0, p.z);
-    this.gfx.cam.snapTo(p.x, p.z);
-    this._updateRegion(true);
-  }
-
-  _clearPlayer() {
-    if (this.player) { this.player = null; }
-    for (const e of this.enemies) e.remove();
-    this.enemies = [];
-    this.npcs = [];
-  }
-
-  _resetWorldDynamics() {
-    // reset chest lids, gates, lanterns, altars
-    for (const it of this.world.interactables) {
-      if (it.type === 'chest') {
-        it.disabled = this.openedChests.includes(it.id);
-      }
-      if (it.type === 'lantern' && !this.quests.flags['lantern_' + it.id]) {
-        it.lit = true;
-      }
-    }
-    const gateIt = this.world.interactables.find(i => i.id === 'castle_gate');
-    if (gateIt) gateIt.disabled = !!this.quests.flags.gateOpen;
-    const portal = this.world.interactables.find(i => i.id === 'portal_sanctuary');
-    if (portal) portal.disabled = !this.quests.flags.secretRevealed;
-    for (const b of this.bossesDefeated) {
-      const it = this.world.interactables.find(i => i.boss === b);
-      if (it) it.disabled = true;
-    }
-  }
-
-  _spawnNPCs() {
-    for (const s of this.world.npcSpawns) {
-      if (s.id === 'hunter' && !this.quests.flags.hunterFreed && this.quests.chapter < 3) continue; // appears in ch3
-      const npc = new NPC(this, s.id, s.x, s.z, s.yaw);
-      this.npcs.push(npc);
-    }
-    // trapped hunter always present from ch3
-    if (this.quests.chapter >= 3 && !this.quests.flags.hunterFreed && !this.npcs.find(n => n.id === 'hunter')) {
-      const s = this.world.interactables.find(i => i.id === 'trapped_hunter');
-      const npc = new NPC(this, 'hunter', s.x, s.z, 0);
-      this.npcs.push(npc);
-    }
-  }
-
-  _buildEnemyTable() {
-    this.spawnTable = [
-      ...this.world.enemySpawns.map((s, i) => ({ ...s, spawnId: 'w' + i, spawned: false })),
-      ...EXTRA_SPAWNS.map((s, i) => ({ ...s, spawnId: 'x' + i, spawned: false })),
-    ];
-    // boss altars get their fights registered on interact
-  }
-
-  // ================= loop =================
-  _startLoop() {
+    this._regionId = 'village';
+    this._bosses = new Set();
+    this._looted = new Set();
+    this._cps = new Set();
+    this._revealed = new Set();
+    this._bossFight = null;
+    this._bossEnemy = null;
+    this._gateLock = false;
+    this._hazCd = 0;
+    this._interactAction = null;
+    this._footT = 0;
+    this._autosaveT = 0;
+    this._lastCheckpoint = null;
+    this._spawnFrom = null;
+    this._lastSlot = 0;
+    this._menuCam = 0;
+    this.stats = { kills: 0, deaths: 0, bosses: 0, chests: 0, gold: 0, dmgDealt: 0 };
+    this.difficulty = this.settings.difficulty || 'normal';
     this._last = performance.now();
-    const frame = (now) => {
-      requestAnimationFrame(frame);
-      const dtReal = clamp((now - this._last) / 1000, 0, .05);
+    this._ngT = 0;
+    this.onAction = null;
+  }
+
+  // ================= init =================
+  async init() {
+    this.ui.setLoading(.05, 'Forging sprites…');
+    this._bootLoop();
+    await new Promise(r => setTimeout(r, 50));
+    this.world.build((p, name) => this.ui.setLoading(.1 + p * .8, 'Assembling ' + (name || 'the world') + '…'));
+    this.ui.setLoading(1, 'Ready');
+    this.ui.showScreen('menu');
+    const btn = document.getElementById('btn-continue');
+    if (btn) btn.classList.toggle('hidden', !hasAnySave());
+    try { this.audio.init(); } catch { /* audio unavailable */ }
+    this._wireInput();
+    this.state = 'menu';
+    window.addEventListener('resize', () => this.gfx.resize());
+    window.addEventListener('beforeunload', () => { if (this.player && this.state === 'play') this.quickSave(true); });
+  }
+
+  _bootLoop() {
+    const loop = (now) => {
+      requestAnimationFrame(loop);
+      let dt = (now - this._last) / 1000;
       this._last = now;
-      try {
-        this._frame(dtReal, now);
-      } catch (e) {
-        console.error('frame error', e);
-        if (!this._errShown) { this._errShown = true; this.ui?.toast('A spirit stumbled', String(e).slice(0, 90), 'quest'); }
-      }
-      this.input.endFrame();
+      if (!(dt > 0)) dt = .016;
+      if (dt > .1) dt = .1;
+      this.frame(dt);
     };
-    requestAnimationFrame(frame);
+    requestAnimationFrame(loop);
   }
 
-  _frame(dtReal, now) {
-    this.fx.update(dtReal);
-    const dt = dtReal * this.fx.timeScale;
-    this._handleGlobalKeys();
-
-    if (this.state === 'menu' || this.state === 'boot') {
-      this._updateMenu(dtReal);
-    } else if (this.state === 'playing' || this.state === 'cinematic' || this.state === 'dead') {
-      this.time += dt;
-      this.playtime += dtReal;
-      this.quests.stats.playtime += dtReal;
-      this._updatePlaying(dt, dtReal);
-    } else if (this.state === 'paused' || this.state === 'ending') {
-      // frozen; still render
-      this.world.update(0, this.time);
-    }
-
-    this._render();
-    if (this.settings.showFps) {
-      this._fpsN = (this._fpsN || 0) + 1; this._fpsT = (this._fpsT || 0) + dtReal;
-      if (this._fpsT > .5) { document.getElementById('load-indicator').classList.remove('hidden'); this.ui.fps(`${Math.round(this._fpsN / this._fpsT)} fps · ${this.gfx.sortList.length} draws`); this._fpsN = 0; this._fpsT = 0; }
-    }
-  }
-
-  // ================= 2D render pass =================
-  // Every frame: clear the layer lists, register draw callbacks, run the frame.
-  _render() {
-    const g = this.gfx;
-    this._lastDt = this._lastDt || .016;
-    g.clearLayers();
-    const p = this.player;
-    const showWorld = this.world && this.world._built && (this.inGame || this.state === 'menu' || this.state === 'boot');
-    if (showWorld) {
-      this.world.draw(g.ctx, g, this.inGame && p ? p.pos : null);
-      this._worldLights();
-      if (this.inGame && p) {
-        // y-sorted actors
-        for (const e of this.enemies) {
-          if (!e.alive && !e.dying) continue;
-          g.push(e.pos.z + .4, (c, gg) => e.draw(c, gg));
-        }
-        for (const n of this.npcs) g.push(n.pos.z + .3, (c, gg) => n.draw(c, gg));
-        g.push(p.pos.z + .5, (c, gg) => p.draw(c, gg));
-        // interaction marker above the focused interactable
-        const it = this._nearestIt || this._nearestNPC;
-        if (it && !this.ui.isOpen && p.alive && !this.cinematic) this._drawInteractMarker(g, it);
+  _wireInput() {
+    this.input.init(this.canvas);
+    this.onAction = (a) => {
+      if (this.ui.dialogueOpen) {
+        if (a === 'interact' || a === 'confirm') this.ui._dlgNext();
+        return;
       }
-      this.weather?.draw(g);
-      // effects: trails, projectiles, particles, rings (additive pass)
-      g.glow((c, gg) => {
-        this.trail?.draw(c, gg);
-        this.projectiles.draw(c, gg);
-        this.fx.draw(c, gg);
-      });
-    }
-    g.beginFrame(this._lastDt, this.time);
+      if (a === 'pause') {
+        if (this.ui.currentScreen === 'pause' || this.ui.currentScreen === 'settings') this.togglePause(false);
+        else if (this.state === 'play' || this.state === 'inv') this.togglePause(true);
+        else if (this.ui.currentScreen === 'inventory') this.toggleInventory(false);
+      }
+      if (a === 'inventory') {
+        if (this.state === 'inv') this.toggleInventory(false);
+        else if (this.state === 'play') this.toggleInventory(true);
+      }
+      if (a === 'interact' && this.state === 'play' && this._interactAction) this._interactAction();
+    };
   }
 
-  _worldLights() {
-    const p = this.player || { pos: { x: this.gfx.cam.x, z: this.gfx.cam.z } };
-    const list = [];
-    for (const L of this.world.lights) list.push(L);
-    for (const f of this.world.fires) list.push({ x: f.x, z: f.z, base: f.big ? 10 : 7, fire: true });
-    // budget: nearest N
-    list.sort((a, b) => ((a.x - p.pos.x) ** 2 + (a.z - p.pos.z) ** 2) - ((b.x - p.pos.x) ** 2 + (b.z - p.pos.z) ** 2));
-    const budget = this.settings.quality === 'low' ? 4 : this.settings.quality === 'medium' ? 6 : 9;
-    for (let i = 0; i < Math.min(budget, list.length); i++) {
-      const L = list[i];
-      const d2 = (L.x - p.pos.x) ** 2 + (L.z - p.pos.z) ** 2;
-      if (d2 > 90 * 90) continue;
-      const base = L.base ?? 6;
-      const r = (L.fire ? base * 1.2 : base * 1.5) * (this.weather?.interior ? .75 : 1);
-      const l = this.gfx.addLight(L.x, L.z - (L.fire ? 0 : 1.2), r, L.fire ? 0xff8833 : 0xffaa55, L.fire ? .95 : .8, L.fire ? .6 : .25);
-      l.resolved = r;
-    }
-    // the ronin always carries a lantern — a soft pool that travels with them,
-    // so night (and the lightless deep places) never swallow the scene
-    if (this.inGame && this.player) {
-      const p = this.player;
-      const interior = !!this.weather.interior;
-      const r = interior ? 8 : 9.5;
-      const l = this.gfx.addLight(p.pos.x, p.pos.z - .8, r, interior ? 0xffd9a0 : 0xffc98a, interior ? .72 : .78, .18);
-      l.resolved = r;
-    }
-  }
-
-  _drawInteractMarker(g, it) {
-    const p = this.player;
-    const x = it.x ?? it.pos?.x, z = it.z ?? it.pos?.z;
-    if (x === undefined) return;
-    g.glow((c, gg) => {
-      const sc = gg.worldToScreen(x, z - 2.6 + Math.sin(gg.time * 3) * .15, { x: 0, y: 0 });
-      const s = gg.pxPerUnit * .5;
-      c.save();
-      c.translate(sc.x, sc.y);
-      c.fillStyle = 'rgba(212,169,78,.95)';
-      c.strokeStyle = 'rgba(20,14,8,.9)';
-      c.lineWidth = 2;
-      c.beginPath();
-      c.moveTo(0, -s); c.lineTo(s * .8, 0); c.lineTo(0, s); c.lineTo(-s * .8, 0);
-      c.closePath(); c.fill(); c.stroke();
-      c.fillStyle = 'rgba(20,14,8,.95)';
-      c.font = `bold ${Math.max(8, s)}px serif`;
-      c.textAlign = 'center'; c.textBaseline = 'middle';
-      c.fillText('E', 0, s * .05);
-      c.restore();
+  // ================= new game / continue =================
+  startNewGame(creation) {
+    this._lastSlot = 0;
+    this.player = new Player(this, creation, creation.name || 'Kaito', creation.origin || 'swordsmith');
+    this.quests.reset();
+    this.stats = { kills: 0, deaths: 0, bosses: 0, chests: 0, gold: 0, dmgDealt: 0 };
+    this.playtime = 0;
+    this._bosses = new Set(); this._looted = new Set(); this._cps = new Set(); this._revealed = new Set();
+    this._bossFight = null; this._bossEnemy = null;
+    this.world.load('village');
+    this._enterRegion('village');
+    this.player.pos.set(this.world.level.spawn.x, this.world.level.spawn.y);
+    this.gfx.cam.snapTo(this.player.pos.x, this.player.pos.y + 2.4);
+    this.quests.activateSide('sq_cat');
+    this.ui.updateHud(this.player);
+    this.ui.updateQuestTracker(this.quests);
+    this.ui.showScreen(null);
+    this.state = 'cinematic';
+    try { this.audio.init(); this.audio.resume(); } catch { }
+    this.audio.music('menu', .5);
+    this.ui.cinematic(STORY.intro, () => {
+      this.audio.music('village', 2.5);
+      this.state = 'play';
+      this._lastCheckpoint = { region: 'village', x: this.player.pos.x, y: this.player.pos.y };
+      this.quickSave(true);
+      this.ui.toast('The Forgotten Village', 'Chapter I awaits — follow the quest tracker', 'quest', 4200);
     });
   }
 
-  _handleGlobalKeys() {
-    const inp = this.input;
-    this.uiOpen = this.ui.isOpen;
-    // dialogue keys
-    if (this.ui.dialogueOpen) {
-      if (inp.wasPressed('KeyE') || inp.wasPressed('Space') || inp.mousePressed(0)) this.ui._dlgAdvance();
-      for (let i = 0; i < 4; i++) if (inp.wasPressed('Digit' + (i + 1))) this.ui.dialogueChoice(i);
-      if (inp.wasPressed('Escape')) this.ui._endDialogue();
-      inp.enabled = false;
-      inp.mouse.dx = 0; inp.mouse.dy = 0;
-      return;
-    }
-    inp.enabled = this.state === 'playing' && !this.cinematic && !this.ui.isOpen;
-    if (!inp.enabled) { inp.mouse.dx = 0; inp.mouse.dy = 0; }
-    if (inp.wasPressed('Escape')) {
-      if (this.ui.isOpen) this.ui.closeTop();
-      else if (this.state === 'playing') this.pauseGame();
-      else if (this.state === 'paused') this.resumeGame();
-      return;
-    }
-    if (this.ui.isOpen) {
-      // screens: allow toggling closed
-      if (inp.wasPressed('KeyI') && this.ui.screenStack.includes('inventory')) this.ui.hideScreen('inventory');
-      if (inp.wasPressed('KeyK') && this.ui.screenStack.includes('skills')) this.ui.hideScreen('skills');
-      if (inp.wasPressed('KeyJ') && this.ui.screenStack.includes('journal')) this.ui.hideScreen('journal');
-      if (inp.wasPressed('Tab') && this.ui.screenStack.includes('map')) this.ui.hideScreen('map');
-      return;
-    }
-    if (this.state !== 'playing' || this.cinematic) return;
-    if (inp.wasPressed('KeyI')) this.ui.openInventory();
-    if (inp.wasPressed('KeyK')) this.ui.openSkills();
-    if (inp.wasPressed('KeyJ')) this.ui.openJournal();
-    if (inp.wasPressed('Tab')) this.ui.openMap();
-    if (inp.wasPressed('KeyE')) this.tryInteract();
-    // gamepad start
-    const gp = inp.pollGamepad();
-    if (gp?.start) this.pauseGame();
+  continueGame(slot = 0) {
+    const d = loadGame(slot);
+    if (!d || !d.player) { this.ui.toast('No save found', '', 'warn'); return; }
+    this._lastSlot = slot;
+    this.player = new Player(this, {}, d.player.name || 'Ronin', d.player.origin || 'swordsmith');
+    this.player.deserialize(d.player);
+    this.quests.reset();
+    if (d.quests) this.quests.deserialize(d.quests);
+    if (d.stats) this.stats = d.stats;
+    this.playtime = d.playtime || 0;
+    this._bosses = new Set(d.bosses || []);
+    this._looted = new Set(d.looted || []);
+    this._cps = new Set(d.cps || []);
+    this._revealed = new Set(d.revealed || []);
+    this._bossFight = null; this._bossEnemy = null;
+    this.world.load(d.region || 'village');
+    this._enterRegion(d.region || 'village');
+    if (d.player.pos) this.player.pos.set(d.player.pos.x, d.player.pos.y);
+    this._lastCheckpoint = d.checkpoint || { region: d.region || 'village', x: this.player.pos.x, y: this.player.pos.y };
+    this.gfx.cam.snapTo(this.player.pos.x, this.player.pos.y + 2.4);
+    if (d.timeOfDay !== undefined) this.weather.timeOfDay = d.timeOfDay;
+    this.state = 'play';
+    try { this.audio.init(); this.audio.resume(); } catch { }
+    this.audio.music(this.world.level.music || 'explore', 1.2);
+    this.ui.showScreen(null);
+    this.ui.updateHud(this.player);
+    this.ui.updateQuestTracker(this.quests);
+    this.ui.toast('Welcome back', this.player.name + ' the ronin, level ' + this.player.level, 'quest', 3000);
   }
 
-  _updateMenu(dt) {
-    // slow cinematic drift over the village at dusk
-    this.time += dt * .5;
-    const t = this.time * .045;
-    const R = 26, cx = Math.sin(t) * R, cz = 140 + Math.cos(t * .8) * R * .55;
-    this.gfx.cam.targetZoom = 19;
-    this.gfx.cam.update(dt, cx, cz, 0, 0);
-    this.weather.update(dt, { playerPos: { x: cx, y: 0, z: cz }, region: REGIONS[0], world: this.world, time: this.time });
-    this.world.update(dt, this.time);
-    this.fx.update(0);
-    if (!this._menuAmbient) {
-      this._menuAmbient = true;
-      this.audio.music('menu');
-      this.audio.setAmbient('village');
-    }
-  }
-
-  // ================= playing =================
-  _updatePlaying(dt, dtReal) {
-    const p = this.player;
-    if (!p) return;
-
-    // camera
-    this._updateCamera(dt);
-
-    if (!this.cinematic) {
-      p.update(dt, this.input, this.gfx, this.world);
-    } else {
-      p.rig.update(dt, this.time);
-    }
-
-    // spawns & enemies
-    this._manageSpawns();
-    for (const e of this.enemies) e.update(dt, this);
-
-    // npcs
-    for (const n of this.npcs) n.update(dt, this);
-
-    // projectiles
-    const targets = [p, ...this.enemies.filter(e => e.alive)];
-    this.projectiles.update(dt, targets, this.world);
-
-    // world & weather
-    this.world.update(dt, this.time);
-    const interior = this.world.inDungeon(p.pos.x, p.pos.z);
-    this.weather.interior = !!interior;
-    this._updateRegion(false, interior);
-    this.weather.update(dt, { playerPos: p.pos, region: this.region, world: this.world, time: this.time });
-
-    // (sword trail is updated inside player.update)
-
-    // interact prompt
-    this._updateInteractPrompt();
-
-    // cinematic focus (finisher cam)
-    if (this.cineFocus) {
-      this.cineFocus.t += dtReal;
-      if (this.cineFocus.t >= this.cineFocus.dur) this.cineFocus = null;
-    }
-
-    // music / combat state
-    this._combatT -= dtReal;
-    if (this._combatT <= 0) { this._combatT = .5; this._updateCombatMusic(); }
-    // hud throttle
-    this._hudT -= dtReal;
-    if (this._hudT <= 0) { this._hudT = .1; this.ui.updateHud(); this.ui.updateQuestTracker(); if (this._boss) this.ui.updateBossBar(this._boss); }
-    // stats
-    const moved = Math.hypot(p.vel.x, p.vel.z) * dt;
-    this.quests.stats.distance += moved;
-    // rain audio
-    this._rainT = (this._rainT || 0) - dtReal;
-    if (this._rainT <= 0) {
-      this._rainT = 1;
-      const w = this.weather.weather;
-      this.audio.setRain((w === 'rain' || w === 'storm') && !this.weather.interior ? (w === 'storm' ? 1 : .6) : 0);
-    }
-    // autosave hint after 90s of no shrine save
-    this._saveHintT += dtReal;
-    if (this._saveHintT > 120 && !this.quests.flags._saveHinted) {
-      this.quests.flags._saveHinted = true;
-      this.ui.hint('Rest at a shrine (<span style="color:var(--spirit)">⛩</span> on the map) to save your journey.', 6000);
-    }
-  }
-
-  _updateCamera(dt) {
-    const p = this.player;
-    const g = this.gfx;
-    // cinematic overrides
-    if (this.cinematic) { this._updateCinematicCamera(dt); return; }
-    // look-ahead: toward lock-on target, else a bias toward the mouse
-    let lookX = 0, lookZ = 0;
-    if (p.lockTarget && p.lockTarget.alive) {
-      lookX = clamp((p.lockTarget.pos.x - p.pos.x) * .18, -6, 6);
-      lookZ = clamp((p.lockTarget.pos.z - p.pos.z) * .18, -6, 6);
-    } else if (this.input.enabled) {
-      const m = this.input.mouseWorld(g);
-      if (m) {
-        lookX = clamp((m.x - p.pos.x) * .16, -5.5, 5.5);
-        lookZ = clamp((m.z - p.pos.z) * .16, -5.5, 5.5);
-      }
-    }
-    // zoom: base, combat pull-out, finisher punch, dungeon
-    let tz = 26;
-    if (this.cineFocus) tz = 30;
-    else if (p.isInCombat) tz = 24;
-    if (this.world.inDungeon(p.pos.x, p.pos.z)) tz = 28;
-    g.cam.targetZoom = tz;
-    g.cam.update(dt, p.pos.x, p.pos.z - 1.2, lookX, lookZ);
-  }
-  _updateCinematicCamera(dt) {
-    const c = this.cinematic;
-    c.t += dt;
-    const g = this.gfx;
-    if (c.type === 'bossIntro') {
-      const b = c.boss, p = this.player;
-      const k = easeInOut(clamp(c.t / c.dur, 0, 1));
-      const cx = lerp(b.pos.x, (b.pos.x + p.pos.x) / 2, k);
-      const cz = lerp(b.pos.z - 2, (b.pos.z + p.pos.z) / 2, k);
-      g.cam.targetZoom = lerp(34, 25, k);
-      g.cam.update(dt, cx, cz, 0, 0);
-    } else if (c.type === 'ending') {
-      c.t2 = (c.t2 || 0) + dt;
-      const p = this.player;
-      g.cam.targetZoom = 21;
-      g.cam.update(dt, p.pos.x, p.pos.z - 2, Math.sin(c.t2 * .18) * 4, Math.cos(c.t2 * .13) * 2);
-    }
-  }
-
-  // ================= region tracking =================
-  _updateRegion(force, interior) {
-    const p = this.player;
-    const reg = this.world.regionAt(p.pos.x, p.pos.z);
-    if (reg !== this.region || force) {
-      const prev = this.region;
-      this.region = reg;
-      if (!force && prev !== reg) {
-        // discovery
-        if (!this.discoveredRegions.find(r => r.id === reg.id)) {
-          this.discoveredRegions.push({ id: reg.id, name: reg.name, jp: reg.jp, sub: reg.sub, x: reg.x ?? p.pos.x, z: reg.z ?? p.pos.z, r: reg.r });
-          this.ui.regionCard(reg);
-          this.audio.sfx('questUpdate');
-          if (reg.id === 'sanctuary') this.achv('ach_secret');
-          if (MAIN_REGION_IDS.every(id => this.discoveredRegions.find(r => r.id === id))) this.achv('ach_explorer');
-        } else if (reg.sub2) {
-          this.ui.regionCard(reg);
-        }
-        // ambient + music
-        this.audio.setAmbient(interior ? (reg.dungeon === 'cave' ? 'cave' : 'shrine') : (reg.ambient || 'forest'));
-        if (!this.bossFight) this.audio.music(reg.music || 'explore');
-        this.emit('region', { region: reg });
-        this._checkQuestStep('region', reg.id);
-      }
-      if (force && !this.discoveredRegions.find(r => r.id === reg.id)) {
-        this.discoveredRegions.push({ id: reg.id, name: reg.name, jp: reg.jp, sub: reg.sub, x: reg.x ?? p.pos.x, z: reg.z ?? p.pos.z, r: reg.r });
-      }
-    }
-  }
-
-  // ================= spawns =================
-  _manageSpawns() {
-    const p = this.player;
-    for (const s of this.spawnTable) {
-      if (s.spawned) continue;
-      // quest gating: prologue/road raiders only spawn when their steps are active
-      if (s.tag && s.tag !== this._spawnTag()) continue;
-      const d = dist2D(s.x, s.z, p.pos.x, p.pos.z);
-      const inSameArea = (this.world.inDungeon(s.x, s.z) === this.world.inDungeon(p.pos.x, p.pos.z));
-      if (d < 105 && inSameArea) {
-        const e = new Enemy(this, s.enemy, s.x, s.z, { r: s.r });
-        e.spawnId = s.spawnId;
-        s.spawned = true;
-        this.enemies.push(e);
-      }
-    }
-    // despawn far enemies (non-boss, not aggroed near player)
-    for (const e of [...this.enemies]) {
-      if (e.isBoss || e.dying) continue;
-      const d = dist2D(e.pos.x, e.pos.z, p.pos.x, p.pos.z);
-      if (d > 165) {
-        const s = this.spawnTable.find(t => t.spawnId === e.spawnId);
-        if (s) s.spawned = false;
-        e.remove();
-        const idx = this.enemies.indexOf(e);
-        if (idx >= 0) this.enemies.splice(idx, 1);
-      }
-    }
-  }
-  _spawnTag() {
-    const ch = this.quests.chapter, st = this.quests.step;
-    const chId = CHAPTERS[ch]?.id;
-    if (chId === 'ch0' && (st === 1 || st === 3)) return 'prologue';
-    if (chId === 'ch0') return 'prologue';
-    return null;
-  }
-
-  _spawnPrologue() {
-    // raiders closing on the village
-    const spots = [[24, 108], [-20, 112], [44, 126], [-38, 128], [8, 96]];
-    for (const [x, z] of spots) {
-      const e = new Enemy(this, 'raider', x, z, { r: 8 });
-      e.tag = 'prologue';
-      e.state = 'chase';
-      e.alertT = 999;
-      this.enemies.push(e);
-    }
-    this.audio.sfx('bossRoar', { vol: .4 });
-    this.ui.subtitle('', 'Horns carry over the hills — raiders ride for Hinomura!', 4);
-    this._updateCombatMusic();
-  }
-
-  // ================= combat events =================
-  _projectileHit(p, target) {
-    if (p.fromPlayer) {
-      // hit enemy handled via damage below (target is enemy)
-      if (target.takeDamage) {
-        const killed = target.takeDamage({ amount: p.dmg, fromPos: p, stagger: .5, type: 'ranged' });
-        this.fx.swordHit(target.center.clone ? target.center.clone() : target.center, {});
-        this.fx.damageNumber(target.center, String(p.dmg), '');
-        this.audio.playAt('hit', target.center);
-        if (killed) this.emit('kill', { enemy: target });
-      }
-    } else if (target === this.player) {
-      this.player.takeDamage(p.dmg, p, { attackId: 'proj' + Math.random(), attacker: p.owner });
-    }
-    if (p.aoe) {
-      // meteor splash
-      for (const e of this.enemies) {
-        if (!e.alive || e === target || !p.fromPlayer) continue;
-        if (Math.hypot(e.pos.x - p.x, e.pos.z - p.z) < p.aoe) {
-          e.takeDamage({ amount: Math.round(p.dmg * .7), fromPos: p, stagger: .6 });
-        }
-      }
-      const pp = this.player;
-      if (!p.fromPlayer && pp.alive && Math.hypot(pp.pos.x - p.x, pp.pos.z - p.z) < p.aoe) {
-        pp.takeDamage(Math.round(p.dmg * .7), p, { attackId: 'meteor' });
-      }
-    }
-  }
-
-  executeEnemy(e, by) {
-    // finisher cinematic
-    this.quests.stats.finishers++;
-    this.achv('ach_finisher');
-    this.fx.setTimeScale(.18, .75);
-    this.audio.sfx('finisher');
-    const dx = e.pos.x - by.pos.x, dz = e.pos.z - by.pos.z;
-    const l = Math.hypot(dx, dz) || 1;
-    this.cineFocus = { t: 0, dur: 1.1, cam: { x: e.pos.x + dx / l * 1.5, y: 0, z: e.pos.z + dz / l * 1.5 }, look: { x: e.pos.x, y: 1, z: e.pos.z } };
-    by.rig.play('slashDown', .5);
-    setTimeout(() => {
-      if (e.alive) e.takeDamage({ amount: 99999, fromPos: by.pos, stagger: 1, type: 'finisher' });
-      this.fx.swordHit(e.center.clone ? e.center.clone() : e.center, { crit: true });
-      this.fx.shake(.5, .4);
-      if (by.has?.('executioner')) by.heal(by.maxHp * .15);
-      by.spirit = clamp(by.spirit + 15 * by.spiritMult, 0, 100);
-    }, 380);
-  }
-
-  onBossDefeat(e) {
-    this.bossesDefeated.push(e.defId);
-    this._boss = null;
+  // ================= regions =================
+  _enterRegion(id) {
+    const R = this.world.load(id);
+    if (!R) return;
+    this._regionId = id;
+    this.enemies = [];
+    this.npcs = [];
+    this.pickups = [];
+    this.projectiles.list.length = 0;
+    this.trail.clear();
+    this._bossFight = null;
+    this._bossEnemy = null;
     this.ui.hideBossBar();
-    this.bossFight = null;
-    const altar = this.world.interactables.find(i => i.boss === e.defId);
-    if (altar) altar.disabled = true;
-    this.fx.setTimeScale(.3, 1.2);
-    this.audio.sfx('questComplete');
-    this.audio.music('victory');
-    setTimeout(() => { if (!this.bossFight) this.audio.music(this.region?.music || 'explore'); }, 6000);
-    // rewards
-    const r = e.def.rewards;
-    if (r) {
-      this.player.addXp(r.xp);
-      const g = Array.isArray(r.gold) ? randInt(r.gold[0], r.gold[1]) : r.gold;
-      this.player.addGold(g);
-      for (const it of r.items) this.player.acquireItem(it, 1);
-      this.player.skillPoints += r.skillPoints || 0;
-      this.player.recalcStats();
+    // enemies
+    for (const s of R.spawns) {
+      this.enemies.push(new Enemy(this, s.type, s.x, s.y, { facing: s.facing || -1 }));
     }
-    this.ui.subtitle(e.def.name, e.def.deathLine, 5);
-    // achievements
-    if (e.defId === 'kagami') this.achv('ach_boss1');
-    if (e.defId === 'ganrin') this.achv('ach_boss2');
-    if (e.defId === 'fubuki') this.achv('ach_boss3');
-    if (e.defId === 'shogun') this.achv('ach_final');
-    this.emit('bossDefeat', { boss: e });
-    // final boss -> ending choice
-    if (e.def.final) {
-      setTimeout(() => this._endingChoice(), 5200);
+    // npc visuals driven by region interactables
+    for (const it of R.its) {
+      if (it.type === 'elder') this.npcs.push(new NPC(this, 'elder', it.x, it.y, { facing: -1 }));
+      if (it.type === 'elder2') this.npcs.push(new NPC(this, 'elder2', it.x, it.y, { facing: 1 }));
+      if (it.type === 'merchant') this.npcs.push(new NPC(this, 'merchant', it.x, it.y, { facing: -1 }));
+      if (it.type === 'kitsune') this.npcs.push(new NPC(this, 'kitsune', it.x, it.y, { facing: 1 }));
+      if (it.type === 'cage') this.npcs.push(new NPC(this, 'cagedHunter', it.x, it.y + .1, { trapped: true, cageId: it.id || 'cage' }));
     }
-    this._autosave();
+    // loose items from the region definition
+    R.items.forEach((it, i) => {
+      const key = id + ':item' + i;
+      if (this._looted.has(key)) return;
+      this.pickups.push({ ...it, key, bob: rand(0, 6) });
+    });
+    // environment
+    this.weather.regionId = id;
+    this.weather.setWeather(R.weather || 'clear', true);
+    this.weather.timePaused = false;
+    const amb = ({ village: 'forest', bamboo: 'bamboo', temple: 'field', snow: 'snow', castle: 'castle', shadow: 'cave' })[id] || 'forest';
+    try { this.audio.setAmbient(amb); } catch { }
+    this.gfx.cam.bounds = { x0: R.bounds.x0 + 4, x1: R.bounds.x1 - 4 };
+    this.audio.music(R.music || 'explore', 1.2);
+    this.player.actor.noGravity = true;
+    this.player.actor.vel.x = 0; this.player.actor.vel.y = 0;
+    this._ngT = .3;
+    this.quests.onRegion(id);
+    this.ui.updateQuestTracker(this.quests);
+    this._autosaveT = 0;
+  }
+
+  gotoRegion(id, fromGate) {
+    if (this._gateLock || !this.world.regions[id]) return;
+    this._gateLock = true;
+    this.audio.sfx('gateRumble');
+    const oldRegion = this._regionId;
+    this.ui.fade(true, () => {
+      // find the return gate in the destination so the player enters from the right side
+      const dest = this.world.regions[id];
+      let px = dest.spawn.x, py = dest.spawn.y;
+      const back = (dest.its || []).find(g => g.type === 'gate' && g.to === oldRegion);
+      if (back) { px = back.x + (back.x < dest.bounds.x0 + (dest.bounds.x1 - dest.bounds.x0) / 2 ? 3 : -3); py = back.y; }
+      else if (fromGate) { px = fromGate.x; py = fromGate.y; }
+      this._spawnFrom = { x: px, y: py };
+      this._enterRegion(id);
+      this.player.pos.set(px, py + .2);
+      this.player.actor.vel.x = 0; this.player.actor.vel.y = 0;
+      this.gfx.cam.snapTo(px, py + 2.4);
+      this.ui.fade(false, () => { this._gateLock = false; });
+    });
+  }
+
+  // ================= pause / inventory / save =================
+  togglePause(force) {
+    if (this.state !== 'play' && this.state !== 'pause' && this.state !== 'inv') return;
+    const toPause = force !== undefined ? force : this.state !== 'pause';
+    this.audio.sfx('uiClick');
+    if (toPause) {
+      if (this.state === 'inv') this.ui.toggleInventory(false);
+      this.state = 'pause';
+      this.ui.showScreen('pause');
+    } else {
+      this.state = 'play';
+      this.ui.showScreen(null);
+      this._last = performance.now();
+    }
+  }
+  toggleInventory(open) {
+    if (open && this.state !== 'play') return;
+    if (!open && this.state !== 'inv') return;
+    this.audio.sfx(open ? 'uiClick' : 'uiBack');
+    this.state = open ? 'inv' : 'play';
+    this.ui.toggleInventory(open);
+    if (!open) this.ui.showScreen(null);
+    this._last = performance.now();
+  }
+
+  quickSave(silent = false) {
+    if (!this.player) return;
+    const data = {
+      region: this._regionId,
+      player: this.player.serialize(),
+      quests: this.quests.serialize(),
+      stats: this.stats,
+      playtime: this.playtime,
+      checkpoint: this._lastCheckpoint,
+      bosses: [...this._bosses],
+      looted: [...this._looted],
+      cps: [...this._cps],
+      revealed: [...this._revealed],
+      timeOfDay: this.weather.timeOfDay,
+    };
+    saveGame(this._lastSlot, data);
+    if (!silent) this.ui.toast('Saved', 'The road remembers you', 'quest', 1600);
+  }
+
+  useItem(id) {
+    const p = this.player;
+    if (!p || !p.ownedItems[id]) return;
+    if (id === 'healing_sake') {
+      p.ownedItems.healing_sake--;
+      p.heal(Math.round(p.maxHp * .45));
+      this.audio.sfx('potion');
+      this.fx.spawnBurst(p.center, { count: 14, color: 0x88d8e8, speed: 5, size: .24, life: .6, glow: true });
+      this.ui.toast('Healing sake', '+' + Math.round(p.maxHp * .45) + ' HP', 'loot', 1500);
+      this.ui.updateHud(p);
+    } else if (id === 'mochi') {
+      this.ui.toast('Mochi', 'Perhaps someone is hungry…', 'loot', 1500);
+    }
   }
 
   onPlayerDeath() {
-    this.setState('dead');
-    this.audio.music('dark');
-    this.input.exitLock();
-    document.getElementById('death-hint').innerHTML = choice([
-      'Parry is a promise made one heartbeat before the blow. Keep it.',
-      'Stamina is a blade too. Spend it, and sheathe it in time to draw.',
-      'The dead grow patient. You should not.',
-      'Watch the weapon, not the feet. Wind-ups are windows.',
-      'A shrine\'s warmth respawns the world — and you with it.',
-    ]);
+    this.stats.deaths++;
     setTimeout(() => {
-      document.getElementById('screen-death').classList.remove('hidden');
-      this.ui.screenStack.push('death');
-    }, 1400);
+      if (this.state !== 'play') return;
+      this.state = 'dead';
+      try { this.audio.music('dark', 1.2); } catch { }
+      this.ui.gameOver(
+        `<p>The curse claims another wanderer. But the blade is not yet done.</p><p class="dim">Deaths ${this.stats.deaths} · Kills ${this.stats.kills} · Bosses felled ${this.stats.bosses} · Chests ${this.stats.chests}</p>`,
+        () => this.respawnAtCheckpoint(),
+        () => this.quitToMenu());
+    }, 1500);
   }
 
-  respawn() {
-    document.getElementById('screen-death').classList.add('hidden');
-    const i = this.ui.screenStack.indexOf('death');
-    if (i >= 0) this.ui.screenStack.splice(i, 1);
+  respawnAtCheckpoint() {
+    const cp = this._lastCheckpoint || { region: 'village', x: 4, y: 2 };
     const p = this.player;
     p.dead = false;
-    p.hp = p.maxHp; p.stamina = p.maxStamina; p.spirit = Math.max(p.spirit, 30);
-    p.state = 'idle';
-    p.rig.mode = 'locomotion';
-    p.rig.pivot.rotation.set(0, 0, 0);
-    p.rig.pivot.position.set(0, 0, 0);
+    p.hp = p.maxHp;
+    p.stamina = p.maxStamina;
+    p.spirit = 0;
     p.reviveUsed = false;
-    p.pos.set(this.lastShrine.x, 0, this.lastShrine.z);
-    p.vel.set(0, 0, 0);
-    this.gfx.cam.snapTo(p.pos.x, p.pos.z);
-    this.setState('playing');
-    this.audio.music(this.region?.music || 'explore');
-    this._updateRegion(true);
-    this.ui.updateHud();
-  }
-
-  // ================= interactions =================
-  _interactLabel(it) {
-    switch (it.type) {
-      case 'chest': return 'Open Chest';
-      case 'shrine': return 'Rest at ' + it.name;
-      case 'npc': return 'Talk';
-      case 'merchant': return 'Trade';
-      case 'forge': return 'Use the Forge';
-      case 'portal': return it.to === 'surface' ? it.name : 'Enter ' + (it.name || 'the passage');
-      case 'gate': return this.quests.flags.oniGate ? 'The gate stands open' : 'Open the Black Gate';
-      case 'altar': return 'Take ' + (getItem(it.item)?.name || 'the relic');
-      case 'lore': return 'Read the inscription';
-      case 'pickup': return it.collectible === 'scroll' ? 'Take the scroll' : 'Take ' + (getItem(it.item)?.name || 'it');
-      case 'cat': return 'Pet Mochi';
-      case 'clue': return 'Investigate';
-      case 'lantern': return 'Light the lantern';
-      case 'crate': return 'Take the crate';
-      case 'trapped': return 'Free the hunter';
-      case 'secret': return 'Study the fox statues';
-      case 'bossAltar': return this.bossesDefeated.includes(it.boss) ? 'A quiet place' : 'Face ' + (BOSSES[it.boss]?.name || 'what waits');
-      case 'trial': return this.quests.side['sq_trial']?.done ? 'The trial is complete' : 'Begin the Trial of Embers';
-      default: return 'Interact';
-    }
-  }
-
-  _updateInteractPrompt() {
-    const p = this.player;
-    if (!p.alive || this.cinematic || this.ui.isOpen) { this.ui.setInteract(null); return; }
-    const it = this.world.nearestInteractable(p.pos.x, p.pos.z, 3.4, i => {
-      if (i.type === 'npc' || i.disabled) return false;
-      return true;
-    });
-    this._nearestIt = it;
-    // NPCs are separate entities — check proximity too
-    let npc = null, npcD = 3.4;
-    for (const n of this.npcs) {
-      if (n.id === 'hunter' && !this.quests.flags.hunterFreed && this.quests.chapter < 3) continue;
-      const d = dist2D(n.pos.x, n.pos.z, p.pos.x, p.pos.z);
-      if (d < npcD) { npcD = d; npc = n; }
-    }
-    this._nearestNPC = npc;
-    if (npc) {
-      this.ui.setInteract(this._npcLabel(npc));
-    } else if (it) {
-      this.ui.setInteract(this._interactLabel(it));
-    } else this.ui.setInteract(null);
-  }
-  _npcLabel(npc) {
-    const def = NPC_DEFS[npc.id];
-    if (npc.id === 'hunter' && !this.quests.flags.hunterFreed) return 'Free the trapped hunter';
-    return 'Talk to ' + (def?.name || npc.id);
-  }
-
-  tryInteract() {
-    const p = this.player;
-    if (!p.alive) return;
-    if (this._nearestNPC) { this._interactNPC(this._nearestNPC); return; }
-    const it = this._nearestIt;
-    if (!it || it.disabled) return;
-    this._handleInteract(it);
-  }
-
-  _interactNPC(npc) {
-    if (npc.id === 'hunter' && !this.quests.flags.hunterFreed) {
-      // free him
-      this.quests.flags.hunterFreed = true;
-      npc.trapped = false;
-      const cage = this.world.interactables.find(i => i.id === 'trapped_hunter');
-      if (cage) cage.disabled = true;
-      this.audio.sfx('doorOpen', { pos: npc.pos });
-      this.ui.subtitle('Trapped Hunter', 'The wolves... they drove us from the vein. Chief Tsurugi will want to hear this — from a blade like yours.');
-      this._checkQuestStep('interact', 'trapped_hunter');
-      this._checkSideStep('sq_crates', 'interact', 'trapped_hunter');
-      return;
-    }
-    this.audio.sfx('uiClick');
-    npc.rig.play('bow', 1.2);
-    this.quests.talked[npc.id] = (this.quests.talked[npc.id] || 0) + 1;
-    // main quest talk checks
-    this._checkQuestStep('talk', npc.id);
-    this._checkSideStep('sq_crates', 'talk', npc.id);
-    // dialogue
-    if (DIALOGUE[npc.id]) this.ui.startNPCDialogue(npc.id);
-    else this.ui.startCustom({ name: NPC_DEFS[npc.id]?.name || npc.id, portrait: NPC_DEFS[npc.id]?.portrait || '人', lines: ['...'] });
-  }
-
-  _handleInteract(it) {
-    const p = this.player;
-    switch (it.type) {
-      case 'chest': {
-        it.disabled = true;
-        this.openedChests.push(it.id);
-        this.audio.sfx('chestOpen', { pos: it.pos || it });
-        const loot = it.loot;
-        const gold = randInt(loot.gold[0], loot.gold[1]);
-        p.addGold(gold);
-        this.quests.stats.goldEarned += gold;
-        this.ui.toast('Chest Opened', `◈ ${gold} gold`, 'loot', 2200);
-        for (const itemId of loot.items) {
-          const item = getItem(itemId);
-          if (item.kind === 'weapon') p.acquireWeapon(itemId);
-          else p.acquireItem(itemId, 1);
-          this.ui.toast(item.name, RARITY_LINE(item.rarity), 'loot', 3000);
-        }
-        this.fx.spawnBurst(_v1.set(it.x, it.y + 1, it.z), { count: 18, color: 0xffd977, speed: 4, size: .25, life: .8, glow: true, grav: -3 });
-        if (this.openedChests.length >= 10) this.achv('ach_treasure');
-        this.emit('collect', { kind: 'chest', id: it.id });
-        this._autosave();
-        break;
-      }
-      case 'shrine': {
-        this.ui.startCustom({
-          name: it.name, portrait: '⛩', jp: '神社',
-          lines: [
-            'The shrine\'s incense smoke rises straight, untroubled by wind. This is a place of rest. What do you seek?',
-          ],
-          choices: [
-            { text: 'Rest — heal, save, and let the world breathe', do: () => this._restAtShrine(it) },
-            { text: 'Open the map — fast travel to discovered shrines', do: () => { this.ui.hideAllScreens(); this.ui.openMap(); } },
-            { text: 'Leave', do: () => { } },
-          ],
-          onChoice: (i, c) => { c.do(); this.ui._endDialogue(); },
-        });
-        this.audio.sfx('shrineBell', { pos: it, vol: .8 });
-        break;
-      }
-      case 'merchant':
-        this.audio.sfx('uiClick');
-        this.ui.openShop('merchant', { title: "Akemi's Wares — 明美の行商人" });
-        break;
-      case 'forge':
-        this.ui.startNPCDialogue('genzo');
-        break;
-      case 'portal': {
-        this._usePortal(it);
-        break;
-      }
-      case 'gate': {
-        if (this.quests.flags.gateOpen) { this.ui.hint('The Black Gate stands open.'); break; }
-        if (p.countItem('oni_seal') > 0) {
-          this._openGate(false);
-          this.quests.flags.gateOpen = true;
-          this.audio.sfx('gateRumble', { pos: it, vol: 1.4 });
-          this.fx.shake(.4, 1.2);
-          this.ui.subtitle('', 'The Oni Seal grows warm. The Black Gate remembers its master — and obeys.', 4.5);
-          this._checkQuestStep('interact', 'castle_gate');
-          this._autosave();
-        } else {
-          this.ui.subtitle('', 'The Black Gate. Seals of oni-iron cover it. An ancient brand is needed — the Oni Lord kept one, they say…', 5);
-          this.audio.sfx('gateRumble', { pos: it, vol: .5 });
-        }
-        break;
-      }
-      case 'altar': {
-        if (this.quests.flags['taken_' + it.id]) { this.ui.hint('Nothing remains but dust-light.'); break; }
-        this.quests.flags['taken_' + it.id] = true;
-        p.acquireItem(it.item, 1);
-        const item = getItem(it.item);
-        this.ui.toast(item.name, 'A relic of the Forgotten Empire.', 'loot', 3500);
-        this.audio.sfx('questComplete');
-        this.fx.spawnBurst(_v1.set(it.x, it.y + 1.5, it.z), { count: 30, color: 0x88aaff, speed: 5, size: .3, life: 1, glow: true, grav: -2 });
-        if (it.item === 'mirror_shard') { this.quests.flags.shardTaken = true; }
-        this.emit('collect', { kind: it.item });
-        this._autosave();
-        break;
-      }
-      case 'lore': {
-        if (!this.quests.lore.includes(it.lore)) {
-          this.quests.lore.push(it.lore);
-          const L = LORE_SHARDS.find(l => l.id === it.lore);
-          if (L) {
-            this.ui.startCustom({ name: 'Memory Shard', portrait: '記', lines: [L.text], onEnd: () => { this.ui.toast('Memory Recovered', L.title, 'loot'); if (this.quests.lore.length >= LORE_SHARDS.length) this.achv('ach_lore'); this._checkQuestStep('collect', 'lore'); } });
-          }
-        } else this.ui.hint('You have already read this memory.');
-        break;
-      }
-      case 'pickup': {
-        it.disabled = true;
-        if (it.collectible === 'scroll') {
-          p.acquireItem('scroll', 1);
-          this.ui.toast('Daimyō Scroll', 'A sealed scroll of the old empire.', 'loot');
-          this.audio.sfx('pickup');
-          this.emit('collect', { kind: 'scroll' });
-          const n = ['scroll_sakura', 'scroll_bamboo', 'scroll_shrine', 'scroll_snow', 'scroll_cave', 'scroll_castle'].filter(id => this.world.interactables.find(i => i.id === id && i.disabled)).length;
-          this._checkQuestStep('collect', 'scroll', n);
-        } else if (it.item === 'mochi') {
-          this.ui.hint('Mochi blinks slowly, unimpressed.');
-        }
-        if (it.type === 'cat') {
-          this.audio.playAt('cat', it, { vol: 1 });
-          this.quests.flags['cat_' + it.id] = true;
-          const n = ['mochi1', 'mochi2', 'mochi3'].filter(id => this.quests.flags['cat_' + id]).length;
-          this.ui.subtitle('Mochi', n < 3 ? `Mochi purrs. (${n}/3 found)` : 'Mochi purrs — all three places! She follows you a step, then vanishes.', 3.5);
-          if (n >= 3) { this.achv('ach_cat'); if (this.quests.side['sq_cat']?.active) this._completeSideStep('sq_cat'); }
-        }
-        this.emit('collect', { kind: it.collectible || it.item });
-        break;
-      }
-      case 'clue': {
-        if (this.quests.flags['clue_' + it.id]) { this.ui.hint('Nothing more here but footprints in the moss.'); break; }
-        this.quests.flags['clue_' + it.id] = true;
-        const lines = {
-          clue1: 'A torn scarf, snagged on bamboo. The weave is village-fine. Drag marks lead east — and they are not human drag marks.',
-          clue2: 'A broken kunai, black-steel, ninja-forged. Someone was hunted here. Recently. The bamboo is still springing back.',
-          clue3: 'Scorch circles and fox-hair. Something performed a ritual here — or was performed upon. The earth remembers badly.',
-        };
-        this.ui.startCustom({ name: 'Investigation', portrait: '査', lines: [lines[it.id] || 'Clues.'] });
-        this.audio.sfx('pickup');
-        const n = ['clue1', 'clue2', 'clue3'].filter(id => this.quests.flags['clue_' + id]).length;
-        this._checkQuestStep('interact', 'clue', n);
-        break;
-      }
-      case 'lantern': {
-        if (this.quests.flags['lit_' + it.id]) { this.ui.hint('This lantern already burns for the dead.'); break; }
-        this.quests.flags['lit_' + it.id] = true;
-        this.quests.flags['lantern_' + it.id] = true;
-        it.lit = true;
-        this.world.lights.push({ x: it.x, z: it.z, base: 8, id: it.id });
-        this.audio.sfx('torch', { pos: it });
-        this.fx.spawnBurst(_v1.set(it.x, it.y + 1.6, it.z), { count: 10, color: 0xffaa44, speed: 1.5, size: .3, life: .8, glow: true, grav: 1 });
-        const n = Array.from({ length: 8 }, (_, i) => 'grave_lantern_' + i).filter(id => this.quests.flags['lit_' + id]).length;
-        this.ui.subtitle('Old Iso', n < 8 ? `The lanterns remember. (${n}/8)` : 'All eight burn. The dead can find the road.', 3);
-        this._checkSideStep('sq_lanterns', 'interact', 'grave_lantern', n);
-        break;
-      }
-      case 'crate': {
-        if (!this.quests.side['sq_crates']?.active || this.quests.side['sq_crates'].step < 2) {
-          this.ui.hint('A merchant\'s crate — taken, not abandoned. Perhaps Akemi knows who carried it here.');
-          break;
-        }
-        it.disabled = true;
-        this.audio.sfx('pickup', { pos: it });
-        this.ui.subtitle('Akemi\'s Crate', 'Silks, bells, and one very offended mother\'s recipes. Time to walk them home.', 3.5);
-        this._checkSideStep('sq_crates', 'interact', 'merchant_crate');
-        break;
-      }
-      case 'trapped': break; // handled via NPC
-      case 'secret': {
-        if (this.quests.flags.secretRevealed) { this.ui.hint('The path below is open. The foxes approve.'); break; }
-        if (this.quests.chapter !== 1 && this.quests.chapter < 1) {
-          this.ui.hint('Four fox statues watch an empty ring of stone. Something hums beneath — but the grove is not ready to speak.');
-          this.audio.sfx('portal', { pos: it, vol: .3 });
-          break;
-        }
-        this.quests.flags.secretRevealed = true;
-        const portal = this.world.interactables.find(i => i.id === 'portal_sanctuary');
-        if (portal) portal.disabled = false;
-        this.audio.sfx('portal', { pos: it, vol: 1 });
-        this.fx.rings.spawn(it, { color: 0x66d9e8, maxR: 6, dur: 1.2 });
-        this.ui.subtitle('The Fox Spirit', 'The statues turn — not their heads, their shadows. A stair opens beneath the roots. The Sunken Sanctuary accepts you.', 5);
-        this._checkQuestStep('interact', 'secret_path');
-        break;
-      }
-      case 'bossAltar': {
-        const b = BOSSES[it.boss];
-        if (!b) break;
-        if (this.bossesDefeated.includes(it.boss)) { this.ui.hint('Only silence remains here.'); break; }
-        this._startBossIntro(it.boss, it);
-        break;
-      }
-      case 'trial': {
-        this._startTrial();
-        break;
-      }
-    }
-  }
-
-  _usePortal(it) {
-    const p = this.player;
-    if (it.to === 'surface') {
-      this.ui.fade(true);
+    p.actor.play('idle', 9);
+    p.actor.vel.x = 0; p.actor.vel.y = 0;
+    this.state = 'play';
+    this.ui.showScreen(null);
+    this._last = performance.now();
+    if (cp.region !== this._regionId) {
+      this._gateLock = false;
+      this.gotoRegion(cp.region);
       setTimeout(() => {
-        p.pos.set(it.returnX, this.world.groundAt(it.returnX, it.returnZ), it.returnZ);
-        p.vel.set(0, 0, 0);
-        this.gfx.cam.snapTo(it.returnX, it.returnZ);
-        this._updateRegion(true);
-        this.audio.sfx('portal', { vol: .6 });
-        this.ui.fade(false);
-      }, 650);
+        p.pos.set(cp.x, cp.y);
+        this.gfx.cam.snapTo(cp.x, cp.y + 2.4);
+      }, 750);
     } else {
-      const dest = it.to === 'sanctuary' ? DUNGEON.sanctuary : DUNGEON.cave;
-      const ox = it.to === 'sanctuary' ? 0 : 40, oz = it.to === 'sanctuary' ? 60 : 60;
-      this.audio.sfx('doorOpen', { pos: it, vol: 1 });
-      this.ui.fade(true);
-      setTimeout(() => {
-        p.pos.set(dest.x + ox, .2, dest.z + oz);
-        p.vel.set(0, 0, 0);
-        this.gfx.cam.snapTo(p.pos.x, p.pos.z);
-        this._updateRegion(true);
-        this.ui.fade(false, () => {
-          const reg = this.world.regionAt(p.pos.x, p.pos.z);
-          this._checkQuestStep('region', reg.id);
-        });
-        if (it.to === 'cave' && this.quests.chapter === 4) this._checkQuestStep('interact', 'cave_entrance');
-      }, 650);
+      p.pos.set(cp.x, cp.y);
+      this.gfx.cam.snapTo(cp.x, cp.y + 2.4);
     }
   }
 
-  _openGate(instant) {
-    const gate = this.world.gate;
-    if (!gate) return;
-    if (instant) { gate.open = 1; gate.target = 1; return; }
-    gate.target = 1; // world.update eases it open
-  }
-
-  _restAtShrine(it) {
-    const p = this.player;
-    p.hp = p.maxHp; p.stamina = p.maxStamina; p.spirit = Math.max(p.spirit, 40);
-    p.reviveUsed = false;
-    this.lastShrine = { x: it.x, z: it.z + 2, id: it.id, name: it.name };
-    if (!this.discoveredShrines.includes(it.id)) this.discoveredShrines.push(it.id);
-    this.audio.sfx('shrineBell', { pos: it, vol: 1 });
-    this.ui.toast('Rested', `Health restored · Journey saved at ${it.name}`, 'loot');
-    // respawn the world's ordinary enemies (bosses stay fallen)
-    for (const e of [...this.enemies]) {
-      if (e.isBoss) continue;
-      const s = this.spawnTable.find(t2 => t2.spawnId === e.spawnId);
-      if (s) s.spawned = false;
-      e.remove();
-      const idx = this.enemies.indexOf(e);
-      if (idx >= 0) this.enemies.splice(idx, 1);
-    }
-    this._saveGame();
-    this._autosave();
-    this.ui.updateHud();
-  }
-
-  // ================= boss intro =================
-  _startBossIntro(bossId, altar) {
-    if (this.cinematic) return;
-    const def = BOSSES[bossId];
-    const spawn = { x: altar.x, z: altar.z };
-    // spawn boss asleep a bit ahead
-    const boss = new Enemy(this, bossId, spawn.x, spawn.z - 2, { asleep: true, intro: true });
-    boss.isIntroBoss = true;
-    this.enemies.push(boss);
-    this.bossFight = { boss, altar };
-    this._boss = boss;
-    this.setState('cinematic');
-    this.cinematic = { type: 'bossIntro', t: 0, dur: 7.5, boss, baseAng: Math.atan2(this.player.pos.x - spawn.x, this.player.pos.z - spawn.z) };
-    this.audio.music('boss');
-    this.audio.sfx('bossRoar', { pos: boss.pos, vol: def.final ? 1.6 : 1.1, delay: 1.2 });
-    this.input.exitLock();
-    // name card after camera settles
-    setTimeout(() => {
-      this.ui.showBossBar(boss);
-      if (def.intro?.lines) {
-        this.ui.startCustom({
-          name: def.name, portrait: def.jp[0] || '魔', jp: def.jp,
-          lines: def.intro.lines.map(l => l.text),
-          onEnd: () => this._beginBossFight(boss),
-        });
-      } else this._beginBossFight(boss);
-    }, 2600);
-  }
-  _beginBossFight(boss) {
-    this.cinematic = null;
-    this.setState('playing');
-    boss.state = 'chase';
-    boss.alertT = 999;
-    boss.intro = false;
-    this.player.lockTarget = boss;
-    this.fx.shake(.3, .5);
-    this.audio.sfx('bossRoar', { pos: boss.pos, vol: 1.2 });
-    this.ui.updateBossBar(boss);
-    this._checkQuestStep('boss', boss.defId);
-  }
-
-  // ================= trials =================
-  _startTrial() {
-    const sq = this.quests.side['sq_trial'];
-    if (sq?.done) { this.ui.hint('The Ember Champion remembers your name — with respect.'); return; }
-    if (this.trial) { this.ui.hint('The trial is already burning!'); return; }
-    if (!sq) {
-      this.quests.side['sq_trial'] = { active: true, step: 0, done: false };
-      this.ui.toast('Side Quest — Trial of Embers', 'Survive three waves at the training grounds.', 'quest');
-    }
-    const p = this.player;
-    this.trial = { wave: 0, active: true };
-    this.audio.sfx('fireWhoosh');
-    this.ui.subtitle('Genzo', 'Puppets! No mercy in training — only honesty. Wave one!', 3.5);
-    this._spawnTrialWave(1);
-  }
-  _spawnTrialWave(n) {
-    const center = { x: 44, z: 180 };
-    const defs = {
-      1: [['raider', 3, 1]],
-      2: [['ronin', 3, 1.1], ['raider', 2, 1]],
-      3: [['skeleton', 3, 1.2], ['ronin', 2, 1.2], ['bandit_chief', 1, 1]],
-    }[n] || [];
-    for (const [id, count, mult] of defs) {
-      const eid = id === 'bandit_chief' ? 'oni' : id;
-      for (let i = 0; i < count; i++) {
-        const a = rand(0, TAU), d = rand(6, 11);
-        const e = new Enemy(this, eid, center.x + Math.cos(a) * d, center.z + Math.sin(a) * d, { hpMult: mult, dmgMult: mult * .9 });
-        e.trial = true;
-        e.state = 'chase';
-        e.alertT = 999;
-        this.enemies.push(e);
-      }
-    }
-    this.ui.toast(`Trial — Wave ${n}`, 'Survive!', 'quest', 2500);
-    this.audio.music('combat');
-  }
-  _updateTrial(dt) {
-    if (!this.trial?.active) return;
-    const alive = this.enemies.filter(e => e.trial && e.alive).length;
-    if (alive === 0 && !this.trial._transition) {
-      this.trial._transition = true;
-      const w = this.trial.wave;
-      if (w >= 3) {
-        this.trial.active = false;
-        this.trial = null;
-        this._completeSideStep('sq_trial');
-        this.achv('ach_trial');
-        this.ui.subtitle('Genzo', 'The Feather was never the point. You are. — Take it.', 4);
-        this.audio.music(this.region?.music || 'explore');
-      } else {
-        setTimeout(() => {
-          if (!this.trial) return;
-          this.trial.wave++;
-          this.trial._transition = false;
-          this._spawnTrialWave(this.trial.wave);
-        }, 2200);
-      }
-    }
-  }
-
-  // ================= quest engine =================
-  getActiveQuests() {
-    const list = [];
-    if (this.quests.chapter < CHAPTERS.length) list.push(CHAPTERS[this.quests.chapter]);
-    for (const sq of SIDE_QUESTS) {
-      const st = this.quests.side[sq.id];
-      if (st?.active && !st.done) list.push({ ...sq, _side: true });
-    }
-    return list;
-  }
-  getCurrentStep(ch) {
-    if (ch._side) {
-      const st = this.quests.side[ch.id];
-      return ch.steps[st.step] || null;
-    }
-    return ch.steps[this.quests.step] || null;
-  }
-  getStepProgress(ch) {
-    const step = this.getCurrentStep(ch);
-    if (!step) return '';
-    if (step.count) {
-      const have = this.quests.counts[step.id] || 0;
-      return `${Math.min(have, step.count)}/${step.count}`;
-    }
-    return '';
-  }
-  getSideStepProgress(sq) {
-    const st = this.quests.side[sq.id];
-    const step = sq.steps[st.step];
-    if (step?.count) return `${Math.min(this.quests.counts[step.id] || 0, step.count)}/${step.count}`;
-    return '';
-  }
-  // world-space marker for the current main objective (map + compass)
-  currentQuestTarget() {
-    const q = this.quests;
-    if (!q || !this.player || q.chapter >= CHAPTERS.length) return null;
-    const step = CHAPTERS[q.chapter].steps[q.step];
-    if (!step || !step.target) return null;
-    const t = String(step.target);
-    // interactable / collectible target
-    const it = this.world.interactables.find(i => i.id === t || i.id.startsWith(t));
-    if (it) return { x: it.x, z: it.z };
-    // npc target (live first, then its spawn point)
-    const npc = this.npcs.find(n => n.id === t);
-    if (npc) return { x: npc.pos.x, z: npc.pos.z };
-    const spawn = this.world.npcSpawns.find(s => s.id === t);
-    if (spawn) return { x: spawn.x, z: spawn.z };
-    // region target
-    const reg = REGIONS.find(r => r.id === t) || SUBREGIONS.find(r => r.id === t);
-    if (reg) return { x: reg.x, z: reg.z };
-    // kill / boss target: nearest living exemplar, else the spawn table
-    if (step.type === 'kill' || step.type === 'boss') {
-      let best = null, bd = 1e9;
-      for (const e of this.enemies) {
-        if (!e.alive || e.defId !== t) continue;
-        const d = dist2D(e.pos.x, e.pos.z, this.player.pos.x, this.player.pos.z);
-        if (d < bd) { bd = d; best = e; }
-      }
-      if (best) return { x: best.pos.x, z: best.pos.z };
-      const sp = this.world.enemySpawns.find(s => s.enemy === t);
-      if (sp) return { x: sp.x, z: sp.z };
-    }
-    return null;
-  }
-
-  _checkQuestStep(type, target, count = null) {
-    const q = this.quests;
-    if (q.chapter >= CHAPTERS.length) return;
-    const ch = CHAPTERS[q.chapter];
-    const step = ch.steps[q.step];
-    if (!step) return;
-    if (step.type !== type) return;
-    let match = false;
-    if (type === 'kill' || type === 'boss' || type === 'region' || type === 'talk' || type === 'trial') match = step.target === target;
-    else if (type === 'interact') match = target.startsWith(step.target) || target === step.target;
-    else if (type === 'collect') match = target === step.target || String(target).startsWith(step.target);
-    else if (type === 'choice') match = true;
-    if (!match) return;
-    if (step.count) {
-      const have = (count !== null ? count : (q.counts[step.id] || 0) + 1);
-      q.counts[step.id] = have;
-      if (have < step.count) {
-        this.audio.sfx('questUpdate');
-        this.ui.updateQuestTracker();
-        return;
-      }
-    }
-    this._advanceChapterStep();
-  }
-  _advanceChapterStep() {
-    const q = this.quests;
-    const ch = CHAPTERS[q.chapter];
-    const step = ch.steps[q.step];
-    if (step) this.ui.toast('Objective Complete', step.text, 'quest', 2600);
-    this.audio.sfx('questUpdate');
-    q.step++;
-    if (q.step >= ch.steps.length) {
-      this._completeChapter(ch);
-    } else {
-      this.ui.updateQuestTracker();
-      const ns = ch.steps[q.step];
-      if (ns?.hint) this.ui.hint(ns.hint, 5000);
-    }
-  }
-  _completeChapter(ch) {
-    const q = this.quests;
-    const r = ch.reward || {};
-    if (r.xp) this.player.addXp(r.xp);
-    if (r.gold) { this.player.addGold(r.gold); q.stats.goldEarned += r.gold; }
-    for (const it of (r.items || [])) this.player.acquireItem(it, 1);
-    if (r.skillPoints) this.player.skillPoints += r.skillPoints;
-    this.player.recalcStats();
-    this.audio.sfx('questComplete');
-    this.ui.toast(`Chapter ${roman(ch.chapter)} Complete — ${ch.title}`, `+${r.xp || 0} XP · +◈${r.gold || 0}${r.skillPoints ? ' · +' + r.skillPoints + ' skill point' + (r.skillPoints > 1 ? 's' : '') : ''}`, 'ach', 6000);
-    q.chapter++;
-    q.step = 0;
-    this._autosave();
-    this.ui.updateQuestTracker();
-    // chapter transition cards
-    if (q.chapter < CHAPTERS.length) {
-      const next = CHAPTERS[q.chapter];
-      setTimeout(() => {
-        this.ui.subtitle('', `— Chapter ${roman(next.chapter)}: ${next.title} —`, 5);
-        this.ui.updateQuestTracker();
-      }, 2500);
-    } else {
-      // epilogue: free roam
-      setTimeout(() => this.ui.subtitle('', 'The land breathes. Wander it as you choose — every secret is still out there.', 6), 3000);
-    }
-  }
-  _checkSideStep(sqId, type, target, count = null) {
-    const q = this.quests;
-    const st = q.side[sqId];
-    if (!st?.active || st.done) return;
-    const sq = SIDE_QUESTS.find(s => s.id === sqId);
-    const step = sq.steps[st.step];
-    if (!step || step.type !== type) return;
-    let match = false;
-    if (type === 'kill' || type === 'talk' || type === 'interact' || type === 'region') match = target.startsWith(step.target);
-    else if (type === 'collect') match = target === step.target;
-    else if (type === 'trial') match = step.target === ('trial_' + target);
-    if (!match) return;
-    if (step.count) {
-      const have = count !== null ? count : (q.counts[step.id] || 0) + 1;
-      q.counts[step.id] = have;
-      if (have < step.count) { this.audio.sfx('questUpdate'); this.ui.updateQuestTracker(); return; }
-    }
-    st.step++;
-    this.audio.sfx('questUpdate');
-    this.ui.toast('Objective Complete', step.text, 'quest', 2400);
-    if (st.step >= sq.steps.length) {
-      st.done = true;
-      const r = sq.reward || {};
-      if (r.xp) this.player.addXp(r.xp);
-      if (r.gold) { this.player.addGold(r.gold); q.stats.goldEarned += r.gold; }
-      for (const it of (r.items || [])) this.player.acquireItem(it, 1);
-      if (r.skillPoints) this.player.skillPoints += r.skillPoints;
-      this.player.recalcStats();
-      this.audio.sfx('questComplete');
-      this.ui.toast(`Quest Complete — ${sq.title}`, `+${r.xp || 0} XP · +◈${r.gold || 0}${r.items?.length ? ' · ' + r.items.map(i => getItem(i)?.name).join(', ') : ''}`, 'ach', 6000);
-    }
-    this.ui.updateQuestTracker();
-  }
-
-  // quest event bus
-  emit(ev, data) {
-    super.emit(ev, data);
-    if (ev === 'kill') {
-      const { enemy } = data;
-      this.quests.stats.kills++;
-      this.achv('ach_first_blood');
-      this._checkQuestStep('kill', enemy.defId);
-      // side quests
-      for (const sq of SIDE_QUESTS) {
-        const st = this.quests.side[sq.id];
-        if (st?.active && !st.done) {
-          const step = sq.steps[st.step];
-          if (step?.type === 'kill' && step.target === enemy.defId) this._checkSideStep(sq.id, 'kill', enemy.defId);
-        }
-      }
-      if (enemy.trial) this._updateTrial(0);
-    }
-    if (ev === 'bossDefeat') {
-      this._checkQuestStep('boss', data.boss.defId);
-    }
-    if (ev === 'parry') this.quests.stats.parries++;
-    if (ev === 'playerHit') this.quests.stats.dmgDealt += data.dmg || 0;
-    if (ev === 'playerHurt') this.quests.stats.dmgTaken += data.dmg || 0;
-    if (ev === 'region') {
-      const reg = data.region;
-      for (const sq of SIDE_QUESTS) {
-        const st = this.quests.side[sq.id];
-        if (st?.active && !st.done) {
-          const step = sq.steps[st.step];
-          if (step?.type === 'region' && step.target === reg.id) this._checkSideStep(sq.id, 'region', reg.id);
-        }
-      }
-    }
-    if (ev === 'collect') {
-      const kind = data.kind;
-      if (kind === 'scroll') {
-        const n = this._countCollect('scroll');
-        this._checkQuestStep('collect', 'scroll', n);
-        this._checkSideStep('sq_scrolls', 'collect', 'scroll', n);
-      }
-    }
-    if (ev === 'levelup') this._autosave();
-  }
-  _countCollect(kind) {
-    let n = 0;
-    for (const it of this.world.interactables) {
-      if (it.disabled && (it.collectible === kind || it.item === kind)) n++;
-      if (it.type === 'cat' && kind === 'mochi' && this.quests.flags['cat_' + it.id]) n++;
-    }
-    return n;
-  }
-
-  _completeSideStep(sqId) {
-    // force-complete remaining steps (used when progress happened off-script)
-    const st = this.quests.side[sqId];
-    if (!st) return;
-    const sq = SIDE_QUESTS.find(s => s.id === sqId);
-    st.step = sq.steps.length;
-    st.done = true;
-    const r = sq.reward || {};
-    if (r.xp) this.player.addXp(r.xp);
-    if (r.gold) this.player.addGold(r.gold);
-    for (const it of (r.items || [])) this.player.acquireItem(it, 1);
-    if (r.skillPoints) this.player.skillPoints += r.skillPoints;
-    this.player.recalcStats();
-    this.audio.sfx('questComplete');
-    this.ui.toast(`Quest Complete — ${sq.title}`, 'The journal records your deed.', 'ach', 5000);
-    this.ui.updateQuestTracker();
-  }
-
-  // ================= dialogue hooks =================
-  dialogueCtx() {
-    const q = this.quests;
-    const ch = CHAPTERS[q.chapter];
-    return {
-      chapter: q.chapter,
-      step: ch?.steps[q.step]?.id || null,
-      flags: q.flags,
-      talked: q.talked,
-      sideActive: id => !!q.side[id]?.active && !q.side[id]?.done,
-      sideStep: id => {
-        const st = q.side[id];
-        if (!st?.active) return null;
-        const sq = SIDE_QUESTS.find(s => s.id === id);
-        return st.done ? 'done' : sq?.steps[st.step]?.id;
-      },
-    };
-  }
-
-  onDialogueEnd(npcId) {
-    const q = this.quests;
-    switch (npcId) {
-      case 'elder': {
-        const ctx = this.dialogueCtx();
-        if (ctx.chapter === 2 && ctx.step === 'c2s4' && this.player.countItem('tear_of_moon') > 0) {
-          this.player.consumeItem('tear_of_moon');
-          this._checkQuestStep('talk', 'elder');
-        } else if (ctx.chapter === 0 && ctx.step === 'c0s1') {
-          this._checkQuestStep('talk', 'elder');
-        }
-        break;
-      }
-      case 'genzo': {
-        const ctx = this.dialogueCtx();
-        if (ctx.chapter === 0 && ctx.step === 'c0s2') {
-          // after raiders: give blade + sake
-          this.player.acquireItem('healing_sake', 2);
-          this.player.acquireWeapon('crane_katana');
-          this.ui.toast('Received', "Crane's Wing Katana · Healing Sake ×2", 'loot', 3500);
-        }
-        if (ctx.chapter === 0 && ctx.step === 'c0s3') {
-          this._checkQuestStep('talk', 'genzo');
-          // spawn road raiders
-          this._spawnRoadRaiders();
-        }
-        if (ctx.chapter === 3 && ctx.step === 'c3s5' && q.flags.embersteel && !q.flags.reforged) {
-          q.flags.reforged = true;
-          this.player.consumeItem('embersteel');
-          this.player.acquireWeapon('ashen_phoenix');
-          this.player.equipWeapon('ashen_phoenix');
-          this.ui.toast('Reforged', 'Ashen Phoenix — your blade, reborn in ember-steel', 'ach', 6000);
-          this.audio.sfx('levelup');
-          this.fx.spawnBurst(this.player.center.clone(), { count: 50, color: 0xff8844, speed: 6, size: .35, life: 1.4, glow: true, grav: -1 });
-          this._checkQuestStep('talk', 'genzo');
-        }
-        if (!q.flags.reforged || npcId !== 'genzo') {
-          // open forge after dialogue (unless mid-reforge drama)
-          if (!(ctx.chapter === 3 && ctx.step === 'c3s5' && q.flags.embersteel)) {
-            setTimeout(() => this.ui.openShop('forge'), 300);
-          }
-        }
-        break;
-      }
-      case 'akemi': {
-        const ctx = this.dialogueCtx();
-        if (!q.side['sq_crates']) q.side['sq_crates'] = { active: false, step: 0, done: false };
-        if (!q.side['sq_crates'].active && !q.side['sq_crates'].done) {
-          q.side['sq_crates'].active = true;
-          this.ui.toast('Side Quest — The Merchant\'s Crate', 'Recover the crate from the bamboo raiders.', 'quest', 4500);
-        }
-        if (ctx.sideStep('sq_crates') === 'sqc4') {
-          this._checkSideStep('sq_crates', 'talk', 'akemi');
-        }
-        setTimeout(() => this.ui.openShop('merchant', { title: "Akemi's Wares — 明美の行商人" }), 300);
-        break;
-      }
-      case 'kitsune_spirit': {
-        const ctx = this.dialogueCtx();
-        if (ctx.chapter === 1 && ctx.step === 'c1s2') this._checkQuestStep('talk', 'kitsune_spirit');
-        if (ctx.chapter === 1 && ctx.step === 'c1s8') this._checkQuestStep('talk', 'kitsune_spirit');
-        break;
-      }
-      case 'hunter_chief': {
-        const ctx = this.dialogueCtx();
-        if (ctx.chapter >= 3 && ctx.step === 'c3s4' && q.flags.hunterFreed && !q.flags.embersteelGiven) {
-          q.flags.embersteelGiven = true;
-          this.player.acquireItem('embersteel', 1);
-          this.ui.toast('Received', 'Ember-Steel Ingot — warm as a heartbeat', 'loot', 4000);
-          this.audio.sfx('gold');
-          this._checkQuestStep('talk', 'hunter_chief');
-        }
-        break;
-      }
-      case 'gravedigger': {
-        if (!this.quests.side['sq_lanterns']) {
-          this.quests.side['sq_lanterns'] = { active: true, step: 0, done: false };
-          this.ui.toast('Side Quest — Lanterns of the Departed', 'Light all eight grave lanterns below the shrine.', 'quest', 4500);
-          this.ui.updateQuestTracker();
-        }
-        break;
-      }
-      case 'child': {
-        if (!this.quests.side['sq_cat']) {
-          this.quests.side['sq_cat'] = { active: true, step: 0, done: false };
-          this.ui.toast('Side Quest — The Cat of Hinomura', 'Find Mochi in three strange places.', 'quest', 4500);
-          this.ui.updateQuestTracker();
-        }
-        break;
-      }
-    }
-    this.ui.updateQuestTracker();
-  }
-  onDialogueClose() { /* hook for future */ }
-
-  _spawnRoadRaiders() {
-    const spots = [[-60, 100], [-85, 82], [-105, 62], [-122, 46]];
-    for (const [x, z] of spots) {
-      const e = new Enemy(this, 'raider', x, z, { r: 10, tag: 'road' });
-      this.enemies.push(e);
-      const s = { spawnId: 'road' + x, spawned: true };
-      this.spawnTable.push(s);
-    }
-    this.ui.subtitle('', 'Stragglers from the raiding party block the north road.', 3.5);
-  }
-
-  // ================= ending =================
-  _endingChoice() {
-    this.ui.startCustom({
-      name: 'The Black Sun', portrait: '暗', jp: '黒日',
-      lines: [
-        'Kagemori\'s throne splits light from shadow. The Heart of Yami beats once — twice — and the whole empire holds its breath, waiting for the nameless blade to decide.',
-        'The Mirror shards in your pack hum. The Oni Seal is warm. Three hundred years of stolen future press on this single moment.',
-      ],
-      choices: [
-        { text: 'SEAL the Black Sun — give the stolen future back to the land', do: () => this._showEnding('seal') },
-        { text: 'CLAIM its power — an empire reborn under one blade', do: () => this._showEnding('claim') },
-      ],
-      onChoice: (i, c) => { c.do(); this.ui._endDialogue(); },
-    });
-  }
-  _showEnding(kind) {
-    const q = this.quests;
-    // finish final chapter
-    if (q.chapter === CHAPTERS.length - 1) { q.step = CHAPTERS[q.chapter].steps.length; this._completeChapter(CHAPTERS[q.chapter]); }
-    this.setState('ending');
-    this.cinematic = { type: 'ending', t: 0 };
-    this.audio.music('victory');
-    const el = document.getElementById('screen-ending');
-    document.getElementById('ending-jp').textContent = kind === 'seal' ? '封印' : '戴冠';
-    document.getElementById('ending-title').textContent = kind === 'seal' ? 'THE DAWN RESTORED' : 'THE BLACK SUN CROWNED';
-    document.getElementById('ending-text').textContent = kind === 'seal'
-      ? 'You drive the shards into the Heart of Yami and speak the name the Mirror kept: not conqueror, not god — just a man who sat too long.\n\nThe Black Sun gutters like a candle in a cathedral door. Across the empire, snow lets fall as snow. The bamboo remembers how to sing. The shrine stops weeping — and for the first time in three hundred years, the dead of Hinomura are buried in peace.\n\nThey will tell stories of you, nameless one. You will let them, and walk on on down the road, the Ashen Phoenix on your hip, the morning at your back.\n\nThe empire is forgotten again. This time, kindly.'
-      : 'You close your fist around the Heart of Yami, and it closes around you.\n\nPower beyond counting settles into your bones like debt. The castle rebuilds itself around you, stone by stone, out of memory. Somewhere, a shrine stops weeping — and a fox spirit turns its back on you.\n\nThe land will flourish, they say, under a strong hand. The nights will be short. The dead will not rest, but neither will you.\n\nOn the throne of ash, a new shadow sits. It has your name now. It will forget it slowly, over centuries, the way Kagemori did.\n\nThe cycle is patient. So are you.';
-    document.getElementById('ending-stats').innerHTML = `
-      <div><b>${Math.floor(q.stats.playtime / 60)}m</b>Time Played</div>
-      <div><b>${q.stats.kills}</b>Foes Felled</div>
-      <div><b>${this.bossesDefeated.length}</b>Bosses</div>
-      <div><b>${q.lore.length}/8</b>Memories</div>
-      <div><b>${q.achv.length}/${ACHIEVEMENTS.length}</b>Achievements</div>
-      <div><b>${this.player.level}</b>Level</div>`;
-    el.classList.remove('hidden');
-    this.ui.screenStack.push('ending');
-    this.input.exitLock();
-    document.getElementById('hud').classList.add('hidden');
-  }
-  endingContinue() {
-    document.getElementById('screen-ending').classList.add('hidden');
-    const i = this.ui.screenStack.indexOf('ending');
-    if (i >= 0) this.ui.screenStack.splice(i, 1);
-    this.cinematic = null;
-    this.setState('playing');
-    document.getElementById('hud').classList.remove('hidden');
-    this.audio.music(this.region?.music || 'explore');
-    this.ui.toast('Free Roam', 'The empire is yours to wander. Every secret remains.', 'loot', 5000);
-  }
-
-  // ================= save/load =================
-  _saveGame() {
-    if (!this.player || !this.quests) return false;
-    const data = {
-      version: 1,
-      player: this.player.serialize(),
-      quests: this.quests,
-      openedChests: this.openedChests,
-      bossesDefeated: this.bossesDefeated,
-      discoveredRegions: this.discoveredRegions,
-      discoveredShrines: this.discoveredShrines,
-      lastShrine: this.lastShrine,
-      timeOfDay: this.weather.timeOfDay,
-      playtime: this.playtime,
-    };
-    return saveGame('auto', data);
-  }
-  _autosave() {
-    if (this._saveHintT > 25) { this._saveHintT = 0; this._saveGame(); }
-  }
-  saveGame(slot) {
-    const ok = this._saveGame();
-    this.ui.toast(ok ? 'Journey Saved' : 'Save Failed', ok ? 'The spirits remember.' : 'The ink would not dry.', ok ? 'loot' : 'quest');
-  }
-  loadGame() { this.continueGame(); }
-
-  pauseGame() {
-    if (this.state !== 'playing') return;
-    this.setState('paused');
-    this.input.exitLock();
-    const s = this.quests.stats;
-    document.getElementById('pause-stats').innerHTML =
-      `${this.player.name} · Level ${this.player.level} · ◈${this.player.gold}<br>` +
-      `Chapter ${roman(this.quests.chapter + 1)} — ${CHAPTERS[Math.min(this.quests.chapter, CHAPTERS.length - 1)].title}<br>` +
-      `${s.kills} foes felled · ${Math.floor(s.playtime / 60)} min played`;
-    this.ui.showScreen('pause');
-  }
-  resumeGame() {
-    this.ui.hideAllScreens();
-    this.setState('playing');
-    this.input.requestLock();
-  }
   quitToMenu() {
-    this._saveGame();
-    this.ui.hideAllScreens();
-    document.getElementById('hud').classList.add('hidden');
-    document.getElementById('screen-death').classList.add('hidden');
-    this._clearPlayer();
-    this.setState('menu');
-    this.cinematic = null;
-    this.bossFight = null;
-    this._boss = null;
-    this.ui.hideBossBar();
-    this.weather.timeOfDay = .74;
-    this.audio.music('menu');
+    this.state = 'menu';
+    this.player = null;
     this.ui.showScreen('menu');
-    document.getElementById('btn-continue').disabled = !this.hasSave;
-  }
-
-  requestFastTravel(shrineId) {
-    const s = this.world.shrines.find(x => x.id === shrineId);
-    if (!s || !this.discoveredShrines.includes(shrineId)) return;
-    this.ui.fade(true);
-    this.audio.sfx('portal');
-    setTimeout(() => {
-      const p = this.player;
-      p.pos.set(s.x, this.world.groundAt(s.x, s.z), s.z + 2);
-      p.vel.set(0, 0, 0);
-      this.gfx.cam.snapTo(s.x, s.z);
-      this._updateRegion(true);
-      this.ui.fade(false);
-      this.ui.toast('Fast Traveled', s.name, 'loot', 2000);
-    }, 700);
+    this.ui.hideBossBar();
+    this.ui.setPrompt('');
+    this._menuCam = this.gfx.cam.x;
+    try { this.audio.music('menu', 1.5); this.audio.setAmbient('village'); } catch { }
+    const btn = document.getElementById('btn-continue');
+    if (btn) btn.classList.toggle('hidden', !hasAnySave());
   }
 
   applySettings(s) {
-    Object.assign(this.settings, s);
-    this.audio.setVolumes(this.settings);
-    this.input.sensitivity = this.settings.sensitivity;
-    this.input.invertY = this.settings.invertY;
-    this.fx.settings.showDamage = this.settings.showDamage;
-    this.fx.settings.shakeScale = this.settings.shake;
-    this.weather.setQuality(this.settings.quality);
-    this.gfx.resize();
+    saveSettings(s);
+    try { this.audio.setVolumes({ master: s.master, music: s.music, sfx: s.sfx }); } catch { }
+    this.weather.setQuality(s.quality);
+    this.fx.settings.showDamage = s.showDamage !== false;
+    this.fx.shakeScale = s.shake ?? 1;
+    this.difficulty = s.difficulty;
   }
 
-  achv(id) {
-    if (this.quests.achv.includes(id)) return;
-    const a = ACHIEVEMENTS.find(x => x.id === id);
-    if (!a) return;
-    this.quests.achv.push(id);
-    this.ui.toast(`${a.icon} ${a.name}`, a.desc, 'ach', 5000);
+  // ================= combat =================
+  _diffMul() { return this.difficulty === 'nightmare' ? 1.3 : this.difficulty === 'story' ? .7 : 1; }
+
+  damageEnemiesInBox(box, dmg, knock = 4, dir = 1) {
+    let any = false;
+    for (const e of this.enemies) {
+      if (!e.alive || e.dying > 0) continue;
+      if (overlap(box, e.hurtbox)) {
+        e.takeHit({ amount: dmg, dir, knockback: knock, type: 'heavy' });
+        any = true;
+      }
+    }
+    return any;
   }
 
-  _showHint(html, dur = 4000) { this.ui.hint(html, dur); }
-  throwKunai() { this.player?.throwKunai(); }
+  _resolvePlayerAttacks() {
+    const p = this.player;
+    const a = p.actor;
+    if (!a.attack || p.dead) return;
+    const hb = a.hitbox();
+    if (!hb) return;
+    const wf = p.weapon().fx;
+    let landedAny = false;
+    for (const e of this.enemies) {
+      if (!e.alive || e.dying > 0) continue;
+      if (!overlap(hb, e.hurtbox)) continue;
+      const track = a.attack.track;
+      const heavy = track === 'heavy' || track === 'special';
+      const critChance = (track === 'atk3' ? .25 : .12) + (wf === 'pure' ? .08 : 0);
+      const crit = Math.random() < critChance;
+      const dmg = p.attackDamage() * a.attack.def.dmg * (crit ? p.critMul : 1) * rand(.92, 1.08);
+      const landed = e.takeHit({
+        amount: dmg, crit, knockback: a.attack.def.kb, dir: a.facing,
+        type: heavy ? 'heavy' : 'light', stagger: heavy ? 12 : 5,
+      });
+      a.attack.hit = true;
+      landedAny = true;
+      if (wf === 'drain' && landed) p.heal(Math.max(1, Math.round(dmg * .1)));
+      if ((wf === 'burn' || p.flags.burnOnHit) && landed) e._burnT = 2.4;
+      if (wf === 'phase' && landed) e._slowT = 1.4;
+    }
+    if (landedAny) {
+      const tip = a.bladeTipWorld();
+      this.fx.swordHit(tip, { color: critColorFor(p) });
+      this.fx.hitStop(a.attack.track === 'heavy' ? .07 : .04);
+      this.fx.shake(a.attack.track === 'heavy' ? 4 : 1.8, .18);
+      this.audio.sfx('hit');
+      this.stats.dmgDealt += 1;
+    }
+  }
 
-  _updateCombatMusic() {
-    if (this.bossFight && this.enemies.find(e => e === this.bossFight?.boss && e.alive)) {
-      this.audio.music('boss');
-      this.inCombat = true;
+  _resolveEnemyAttacks() {
+    const p = this.player;
+    if (p.dead) return;
+    for (const e of this.enemies) {
+      if (!e.alive || e.dying > 0) continue;
+      const a = e.actor;
+      if (!a.attack) continue;
+      const hb = a.hitbox();
+      if (!hb) continue;
+      if (!overlap(hb, p.hurtbox)) continue;
+      a.attack.hit = true;
+      const dir = Math.sign(p.pos.x - e.pos.x) || -a.facing;
+      const res = p.takeHit(e.dmg * this._diffMul(), dir, 'light');
+      if (res === 'parry') {
+        e.staggerT = .95;
+        e.actor.endBlock();
+        e.actor.attack = null;
+        p.addSpirit(18);
+        this.fx.swordHit(p.center, { color: 0xffee88 });
+        this.fx.rings.spawn(p.center, { color: 0xffee88, maxR: 1.8, dur: .3 });
+        this.fx.hitStop(.09);
+        this.fx.shake(2.5, .2);
+        this.audio.sfx('parry');
+        this.ui.toast('Perfect parry', '+spirit', 'quest', 900);
+      } else if (res === 'block') {
+        this.audio.sfx('blockHit');
+        this.fx.shake(1.5, .12);
+      } else if (res === 'miss') {
+        // dodged — award a sliver of spirit for a clean dodge
+        p.addSpirit(4);
+      }
+    }
+  }
+
+  _projHit(proj, t) {
+    if (t.isPlayer) {
+      const p = this.player;
+      const dir = Math.sign(proj.vx) || 1;
+      const res = p.takeHit(proj.dmg * this._diffMul(), dir, 'projectile');
+      if (res === 'parry') {
+        // deflect: fire a friendly projectile back
+        this.projectiles.fire({
+          x: proj.x, y: proj.y, vx: -proj.vx * 1.4, vy: proj.vy * .5,
+          grav: 0, dmg: proj.dmg * 2, kind: proj.kind, from: 'player', life: 2,
+        });
+        p.addSpirit(10);
+        this.audio.sfx('parry');
+      } else if (res === 'block') this.audio.sfx('blockHit');
+    } else if (t.isEnemy && t.alive) {
+      t.takeHit({ amount: proj.dmg, dir: Math.sign(proj.vx) || 1, knockback: 2.5, type: 'light' });
+      this.audio.sfx('hit');
+    }
+  }
+
+  onEnemyDeath(e) {
+    const def = e.def;
+    this.stats.kills++;
+    this.quests.onKill(e.type, e);
+    const p = this.player;
+    if (p && !p.dead) {
+      const mult = 1 + (p.coinPct || 0) / 100;
+      const g = def.gold || [5, 10];
+      const gold = Math.round(randInt(g[0], g[1]) * mult);
+      this.pickups.push({ kind: 'coin', x: e.pos.x, y: e.pos.y + .8, vx: rand(-2, 2), vy: rand(4, 7), gold, key: null, bob: 0, loose: true, life: 14 });
+      p.addXp(def.xp || 10);
+    }
+    this.fx.blood(e.center, Math.random() < .5 ? 0 : Math.PI);
+    if (e.isBoss) {
+      this.stats.bosses++;
+      this._bosses.add(e.type);
+      this.quests.onBoss(e.type);
+      this._bossFight = null;
+      this._bossEnemy = null;
+      this.ui.hideBossBar();
+      const R = this.world.level;
+      this.gfx.cam.bounds = { x0: R.bounds.x0 + 4, x1: R.bounds.x1 - 4 };
+      try { this.audio.music(R.music || 'explore', 2); } catch { }
+      if (e.type === 'maskedRival') {
+        this.state = 'cinematic';
+        this.ui.cinematic(STORY.rivalAfter, () => {
+          this.state = 'play';
+          this.pickups.push({ kind: 'item', item: 'kiyomaru', x: e.pos.x, y: e.pos.y + 1, vx: 0, vy: 0, key: 'drop_kiyomaru', bob: 0 });
+        });
+      }
+      if (e.type === 'shadowLord') {
+        this.quests.onStory();
+        this.state = 'cinematic';
+        this.audio.music('victory', 2);
+        this.ui.cinematic(STORY.victory, () => {
+          this.state = 'victory';
+          this.ui.victory(this._victoryStats());
+        });
+      }
+    }
+  }
+
+  spawnEnemy(id, x, y, opts = {}) {
+    const e = new Enemy(this, id, x, y, opts);
+    this.enemies.push(e);
+    return e;
+  }
+  removeEnemy(e) {
+    const i = this.enemies.indexOf(e);
+    if (i >= 0) this.enemies.splice(i, 1);
+  }
+
+  _victoryStats() {
+    const s = this.stats;
+    const m = Math.floor(this.playtime / 60);
+    return `<p>Kagewaru falls. The masks shatter across the shadow realm — and with them, ten years of ash.</p>
+      <p class="dim">Time ${m}m · Kills ${s.kills} · Deaths ${s.deaths} · Bosses ${s.bosses} · Gold ${s.gold} · Level ${this.player.level}</p>`;
+  }
+
+  // ================= bosses =================
+  _updateBossTriggers() {
+    if (this._bossFight) return;
+    const R = this.world.level;
+    const p = this.player;
+    for (const bd of [R.boss, R.boss2]) {
+      if (!bd || this._bosses.has(bd.type)) continue;
+      if (p.pos.x > bd.triggerX && p.pos.x < bd.arena[1]) {
+        this._startBossFight(bd);
+        return;
+      }
+    }
+  }
+
+  _startBossFight(bd) {
+    this._bossFight = bd.type;
+    const p = this.player;
+    const e = new Enemy(this, bd.type, bd.x, bd.y, { facing: p.pos.x < bd.x ? 1 : -1 });
+    e.bossDef = bd;
+    e.alert = true;
+    this.enemies.push(e);
+    this._bossEnemy = e;
+    this.audio.sfx('bossRoar');
+    try { this.audio.music('boss', 1.2); } catch { }
+    const lines = BOSS_INTROS[bd.type] || [{ who: bd.name, text: 'You come to the ' + bd.title + '? Then stay.' }];
+    this.state = 'cinematic';
+    this.fx.shake(3, .6);
+    setTimeout(() => {
+      this.ui.cinematic(lines, () => {
+        this.state = 'play';
+        this._last = performance.now();
+        e.alert = true;
+        this.ui.showBossBar(e);
+        this.ui.toast(bd.name, bd.title, 'quest', 3200);
+      });
+    }, 650);
+  }
+
+  // ================= frame =================
+  frame(dt) {
+    if (this.state === 'boot') return;
+    if (this.state === 'menu') {
+      this.time += dt;
+      this._menuCam += dt * 1.4;
+      const R = this.world.regions.village;
+      const span = R.bounds.x1 - R.bounds.x0 - 20;
+      const cx = R.bounds.x0 + 10 + (this._menuCam % span);
+      this.gfx.cam.x = cx; this.gfx.cam.y = 5;
+      this.gfx.cam.lookX = 0;
+      this.gfx.clearLayers();
+      this.world.draw(this.gfx.ctx, this.gfx, { x: cx, y: 5 });
+      this.gfx.beginFrame(dt, this.time);
       return;
     }
+    if (this.state === 'play') {
+      this.playtime += dt;
+      this.time += dt;
+      const sdt = this.fx.update(dt);
+      this._update(sdt, dt);
+      this.gfx.clearLayers();
+      this._registerWorld();
+      this.gfx.beginFrame(sdt, this.time);
+      this.ui.updateHud(this.player);
+      this._autosaveT += dt;
+      if (this._autosaveT > 30) { this._autosaveT = 0; this.quickSave(true); }
+      return;
+    }
+    // paused / inventory / cinematic / dead / victory — frozen world, still rendered
+    this.gfx.clearLayers();
+    this._registerWorld();
+    this.gfx.beginFrame(0, this.time);
+    if (this.player) this.ui.updateHud(this.player);
+    this.input.endFrame();
+  }
+
+  _update(sdt, dtReal) {
     const p = this.player;
-    let combat = p.isInCombat;
+    const R = this.world.level;
+    // region-entry grace: brief no-gravity settle
+    if (this._ngT > 0) {
+      this._ngT -= sdt;
+      if (this._ngT <= 0) p.actor.noGravity = false;
+    }
+    // player
+    p.update(sdt, this.input, this);
+    // sword trail while attacking
+    if (p.actor.attack) this.trail.push(p.actor);
+    // enemies
     for (const e of this.enemies) {
-      if (!e.alive) continue;
-      const d = dist2D(e.pos.x, e.pos.z, p.pos.x, p.pos.z);
-      if (d < 34 && (e.state === 'chase' || e.state === 'strafe' || e.attack)) { combat = true; break; }
+      // burn / slow status from weapons
+      if (e._burnT > 0) {
+        e._burnT -= sdt;
+        e._burnTick = (e._burnTick || 0) - sdt;
+        if (e._burnTick <= 0 && e.alive) {
+          e._burnTick = .6;
+          e.takeHit({ amount: 3, dir: 1, type: 'light' });
+          this.fx.spawnBurst(e.center, { count: 3, color: 0xff6622, speed: 3, size: .16, life: .35, glow: true });
+        }
+      }
+      e.update(sdt, this);
     }
-    this.inCombat = combat;
-    if (combat) this.audio.music('combat');
-    else if (!this.bossFight) {
-      const want = this.region?.id === 'village' ? 'village' : (this.region?.music || 'explore');
-      this.audio.music(want);
+    for (const n of this.npcs) n.update(sdt, this);
+    // projectiles
+    this.projectiles.update(sdt, [p, ...this.enemies], R);
+    // weather + ambient audio
+    this.weather.update(sdt, { regionId: this._regionId, time: this.time });
+    try { this.audio.setRain(['rain', 'storm'].includes(this.weather.weather) ? .5 : 0); } catch { }
+    // combat resolution
+    this._resolvePlayerAttacks();
+    this._resolveEnemyAttacks();
+    // hazards
+    this._hazCd -= sdt;
+    for (const hz of R.hazards) {
+      if (this._hazCd > 0) continue;
+      if (p.pos.x > hz.x && p.pos.x < hz.x + hz.w && p.pos.y < hz.y + 1.3 && p.pos.y > hz.y - 1) {
+        this._hazCd = 1.1;
+        const dir = Math.sign(p.pos.x - (hz.x + hz.w / 2)) || 1;
+        p.takeHitRaw(12 * this._diffMul(), dir, 'spike');
+        p.actor.vel.y = 9;
+        p.actor.vel.x = dir * 5;
+        this.audio.sfx('hurt');
+      }
     }
+    // pit
+    if (p.pos.y < R.killY) {
+      const cp = this._lastCheckpoint || { region: this._regionId, x: R.spawn.x, y: R.spawn.y };
+      p.takeHitRaw(15, 0, 'pit');
+      p.pos.set(cp.x, cp.y);
+      p.actor.vel.x = 0; p.actor.vel.y = 0;
+      this.gfx.cam.snapTo(cp.x, cp.y + 2.4);
+      this.ui.toast('The dark below', 'The shrine pulls you back', 'warn', 2200);
+    }
+    // checkpoints
+    for (const cp of R.checkpoints) {
+      const key = R.id + ':' + cp.name;
+      if (this._cps.has(key)) continue;
+      if (Math.abs(p.pos.x - cp.x) < 3 && Math.abs(p.pos.y - cp.y) < 4) {
+        this._cps.add(key);
+        this._lastCheckpoint = { region: R.id, x: cp.x, y: cp.y + .2 };
+        p.hp = p.maxHp;
+        p.stamina = p.maxStamina;
+        this.audio.sfx('shrineBell');
+        this.fx.spawnBurst({ x: cp.x, y: cp.y + 1 }, { count: 18, color: 0xffd88a, speed: 4, size: .2, life: .8, glow: true });
+        this.ui.toast('Checkpoint', cp.name + ' — health restored', 'quest', 2600);
+        this.quickSave(true);
+      }
+    }
+    // reach-step quests
+    const st = this.quests.currentStep;
+    if (st && st.type === 'reach') {
+      const t = st.target;
+      if (Math.abs(p.pos.x - t.x) < (t.r || 4) && Math.abs(p.pos.y - (t.y ?? 0)) < 5) this.quests.advance();
+    }
+    // boss triggers + arena lock + bar
+    this._updateBossTriggers();
+    if (this._bossFight && this._bossEnemy) {
+      const bd = this._bossEnemy.bossDef;
+      if (bd && this._bossEnemy.alive) {
+        p.pos.x = clamp(p.pos.x, bd.arena[0] + 1, bd.arena[1] - 1);
+        this.gfx.cam.bounds = { x0: bd.arena[0], x1: bd.arena[1] };
+        this.ui.updateBossBar(this._bossEnemy.hp / this._bossEnemy.maxHp);
+      }
+    }
+    // pickups magnet + collect
+    this._updatePickups(sdt);
+    // interaction
+    this._updateInteraction();
+    // footsteps
+    this._footT -= dtReal;
+    if (p.actor.grounded && Math.abs(p.actor.vel.x) > 1.8 && this._footT <= 0) {
+      this._footT = clamp(.42 - Math.abs(p.actor.vel.x) * .03, .18, .5);
+      const surf = this._regionId === 'snow' ? 'snow' : this._regionId === 'bamboo' || this._regionId === 'castle' ? 'wood' : this._regionId === 'temple' ? 'stone' : 'dirt';
+      try { this.audio.sfx('step_' + surf); } catch { }
+    }
+    // camera
+    const a = p.actor;
+    const look = a.facing * 2.6 + clamp(a.vel.x * .35, -2, 2);
+    this.gfx.cam.update(dtReal, p.pos.x, p.pos.y + 2.2, look, clamp(a.vel.y * .1, -1, 1.2));
+    try { this.audio.setListener(p.pos.x, p.pos.y, 0, 1, 0); } catch { }
+    this.input.endFrame();
+  }
+
+  _updatePickups(dt) {
+    const p = this.player;
+    const R = this.world.level;
+    for (let i = this.pickups.length - 1; i >= 0; i--) {
+      const it = this.pickups[i];
+      if (it.loose) {
+        it.vy -= 26 * dt;
+        it.x += it.vx * dt; it.y += it.vy * dt;
+        // land on first solid below
+        for (const s of R.solids) {
+          if (it.x > s.x && it.x < s.x + s.w && it.y < s.y + s.h && it.y > s.y) { it.y = s.y + s.h + .1; it.vy *= -.35; it.vx *= .7; }
+        }
+        it.life -= dt;
+        if (it.life <= 0) { this.pickups.splice(i, 1); continue; }
+        if (Math.abs(it.x - p.pos.x) < 1.2 && Math.abs(it.y - (p.pos.y + .7)) < 1.5) {
+          p.gold += it.gold; this.stats.gold += it.gold;
+          this.audio.sfx('gold');
+          this.fx.spawnBurst({ x: it.x, y: it.y }, { count: 5, color: 0xffd88a, speed: 3, size: .14, life: .3, glow: true });
+          this.pickups.splice(i, 1);
+          continue;
+        }
+      } else if (it.kind === 'coin' || it.kind === 'gem') {
+        const key = it.key;
+        if (Math.abs(it.x - p.pos.x) < 1 && Math.abs(it.y - (p.pos.y + .7)) < 1.4) {
+          this._looted.add(key);
+          if (it.kind === 'coin') {
+            const g = randInt(8, 16);
+            p.gold += g; this.stats.gold += g;
+            this.audio.sfx('gold');
+          } else {
+            p.gold += 40; this.stats.gold += 40;
+            p.addXp(30);
+            this.audio.sfx('pickup');
+            this.fx.spawnBurst({ x: it.x, y: it.y }, { count: 12, color: 0x88d8e8, speed: 4, size: .18, life: .5, glow: true });
+          }
+          this.pickups.splice(i, 1);
+        }
+      } else if (it.kind === 'item' && it.item) {
+        if (Math.abs(it.x - p.pos.x) < 1.3 && Math.abs(it.y - p.pos.y) < 1.8) {
+          this._collectItem(it);
+          this.pickups.splice(i, 1);
+        }
+      }
+    }
+  }
+
+  _collectItem(it) {
+    const p = this.player;
+    const w = WEAPONS[it.item];
+    if (!w) return;
+    p.ownedWeapons[it.item] = p.ownedWeapons[it.item] || 0;
+    this.audio.sfx('questComplete');
+    this.ui.toast('Weapon discovered', w.name + ' — ' + w.desc, 'loot', 4600);
+    this.quests.onItem(it.item);
+    this.quests.onSecret(it.item);
+    this.fx.spawnBurst(p.center, { count: 24, color: 0xffe9a0, speed: 6, size: .24, life: .7, glow: true });
+    const names = { kiyomaru: 'The Pure Blade', shadow: 'Grave Walker', fire: 'Hinokami Keeper', cursed: 'Whisperbound', dual: 'Twin Cranes', odachi: 'Ember Fang' };
+    if (names[it.item]) this.ui.achievement(names[it.item]);
+  }
+
+  // ================= interaction =================
+  _updateInteraction() {
+    const p = this.player;
+    const R = this.world.level;
+    let best = null, bestD = 2.8, action = null;
+    const consider = (x, y, r, label, fn) => {
+      const d = Math.hypot(x - p.pos.x, y - (p.pos.y + .8));
+      if (d < r && d < bestD) { bestD = d; best = label; action = fn; }
+    };
+    for (const it of R.its) {
+      switch (it.type) {
+        case 'gate':
+          consider(it.x, it.y + 1, 2.8, 'E — ' + (it.label || 'Travel'), () => this.gotoRegion(it.to, it));
+          break;
+        case 'sign':
+          consider(it.x, it.y + 1, 2.2, 'E — Read', () => this.ui.dialogue([{ who: '', text: it.text }]));
+          break;
+        case 'elder':
+          consider(it.x, it.y + 1, 2.6, 'E — Speak with the elder', () => this._talkElder('elder'));
+          break;
+        case 'elder2':
+          consider(it.x, it.y + 1, 2.6, 'E — Speak with the monk', () => this._talkElder('elder2'));
+          break;
+        case 'merchant':
+          consider(it.x, it.y + 1, 2.6, 'E — Trade', () => this._openShop());
+          break;
+        case 'forge':
+          consider(it.x, it.y + 1, 2.8, 'E — Use the forge', () => this._openForge());
+          break;
+        case 'cage': {
+          const cageId = it.id || 'cage';
+          if (this._looted.has(R.id + ':cage' + cageId)) break;
+          consider(it.x, it.y + 1, 2.4, 'E — Free the prisoner', () => this._freeCage(it, cageId));
+          break;
+        }
+        case 'kitsune':
+          if (this.quests.side['sq_kitsune']?.done) break;
+          consider(it.x, it.y + 1, 2.6, 'E — The white fox', () => this._talkKitsune());
+          break;
+        case 'cat':
+          consider(it.x, it.y + .6, 2.2, 'E — The shrine cat', () => this._petCat());
+          break;
+        case 'dig': {
+          const key = R.id + ':dig' + (it.id || '');
+          if (this._looted.has(key)) break;
+          consider(it.x, it.y + .5, 2, 'E — Dig', () => this._dig(it, key));
+          break;
+        }
+        case 'secret':
+          if (this._revealed.has(R.id + ':secret')) break;
+          consider(it.x, it.y + 1, 2.6, 'E — The wall sounds hollow…', () => this._revealSecret(it));
+          break;
+      }
+    }
+    // chests
+    R.chests.forEach((ch, i) => {
+      const key = R.id + ':chest' + i;
+      if (this._looted.has(key)) return;
+      if (ch.secret && !this._revealed.has(R.id + ':secretFire')) return;
+      consider(ch.x, ch.y + .6, 2.4, 'E — Open the chest', () => this._openChest(ch, key, i));
+    });
+    this._interactAction = action;
+    this.ui.setPrompt(best || '');
+  }
+
+  _talkElder(which) {
+    if (which === 'elder') {
+      this.state = 'cinematic';
+      this.audio.music('explore', 1);
+      this.ui.dialogue(STORY.elderIntro, () => {
+        this.state = 'play';
+        this._last = performance.now();
+        this.quests.onInteract('elder');
+      });
+    } else {
+      this.state = 'cinematic';
+      this.ui.dialogue(STORY.elder2, () => {
+        this.state = 'play';
+        this._last = performance.now();
+        this.quests.onInteract('elder2');
+      });
+    }
+  }
+
+  _talkKitsune() {
+    this.state = 'cinematic';
+    this.ui.dialogue(NPC_LINES.kitsune.concat([
+      { who: 'White Fox', text: 'Take this charm. It hums when blades are parried — you will need it.' },
+    ]), () => {
+      this.state = 'play';
+      this._last = performance.now();
+      this.player.equipGear('spirit_charm');
+      this.quests.onInteract('kitsune');
+    });
+  }
+
+  _freeCage(it, cageId) {
+    this._looted.add(this._regionId + ':cage' + cageId);
+    const npc = this.npcs.find(n => n.cageId === cageId);
+    if (npc) { npc.trapped = false; npc.pos.x += 1.4; }
+    this.audio.sfx('chestOpen');
+    this.player.addXp(40);
+    this.ui.toast('Prisoner freed', 'They hurry toward the light', 'quest', 2600);
+    this.quests.onInteract(cageId);
+  }
+
+  _petCat() {
+    const p = this.player;
+    if ((p.ownedItems.mochi || 0) > 0) {
+      p.ownedItems.mochi--;
+      this.audio.sfx('pickup');
+      this.ui.toast('The cat eats the mochi', 'It purrs like a small drum', 'quest', 2600);
+      this.quests.onItem('mochi');
+      this.quests.onInteract('cat');
+    } else {
+      this.audio.sfx('uiHover');
+      this.ui.toast('The cat', 'It stares at your empty hands… it wants mochi', '', 2400);
+      this.quests.onInteract('cat');
+    }
+  }
+
+  _dig(it, key) {
+    this._looted.add(key);
+    this.audio.sfx('slam');
+    const gold = randInt(80, 170);
+    this.player.gold += gold;
+    this.stats.gold += gold;
+    this.ui.toast('Buried fortune! +' + gold + ' gold', '', 'loot', 2600);
+    this.fx.spawnBurst({ x: it.x, y: it.y + .5 }, { count: 16, color: 0xffd88a, speed: 5, size: .2, life: .6, glow: true });
+    this.quests.onDig(it.id || it.type);
+  }
+
+  _revealSecret(it) {
+    this._revealed.add(this._regionId + ':secret');
+    this._revealed.add(this._regionId + ':secretFire');
+    this.audio.sfx('doorOpen');
+    this.ui.toast('A hidden compartment', 'Behind the wall — a chest!', 'quest', 3000);
+    this.quests.onSecret('fire');
+  }
+
+  _openChest(ch, key, i) {
+    this._looted.add(key);
+    this.audio.sfx('chestOpen');
+    this.fx.spawnBurst({ x: ch.x, y: ch.y + .6 }, { count: 16, color: 0xffd88a, speed: 5, size: .2, life: .6, glow: true });
+    const p = this.player;
+    this.stats.chests++;
+    if (ch.weapon && WEAPONS[ch.weapon]) {
+      p.ownedWeapons[ch.weapon] = p.ownedWeapons[ch.weapon] || 0;
+      this.ui.toast('Weapon claimed', WEAPONS[ch.weapon].name + ' — ' + WEAPONS[ch.weapon].desc, 'loot', 4200);
+      this.quests.onChest(ch.weapon);
+      this.quests.onItem(ch.weapon);
+      const names = { dual: 'Twin Cranes', odachi: 'Ember Fang', cursed: 'Whisperbound', fire: 'Hinokami Keeper', shadow: 'Grave Walker' };
+      if (names[ch.weapon]) this.ui.achievement(names[ch.weapon]);
+    }
+    if (ch.item && ARMOR[ch.item]) {
+      p.equipGear(ch.item);
+      this.ui.toast('Armor claimed', ARMOR[ch.item].name, 'loot', 2800);
+    }
+    const gold = ch.gold || randInt(25, 70);
+    p.gold += gold;
+    this.stats.gold += gold;
+    this.ui.toast('+' + gold + ' gold', '', 'loot', 1500);
+    if (ch.xp) p.addXp(ch.xp);
+  }
+
+  _openShop() {
+    const p = this.player;
+    this.ui.shop([
+      { id: 'healing_sake', name: 'Healing Sake', price: 60, desc: 'Restores 45% HP' },
+      { id: 'mochi', name: 'Mochi', price: 25, desc: 'Someone is hungry' },
+      { id: 'kasa', name: 'Straw Kasa', price: 40, desc: 'Def +1' },
+      { id: 'fox_mask', name: 'Fox Mask', price: 150, desc: '+25% coin' },
+      { id: 'coin_charm', name: 'Coin Charm', price: 120, desc: '+20% coin' },
+    ], it => {
+      if (p.gold < it.price) return false;
+      p.gold -= it.price;
+      p.ownedItems[it.id] = (p.ownedItems[it.id] || 0) + 1;
+      if (ARMOR[it.id]) p.equipGear(it.id);
+      return true;
+    });
+  }
+
+  _openForge() {
+    const p = this.player;
+    const upgrades = () => Object.keys(p.ownedWeapons).map(id => ({
+      id, name: WEAPONS[id].name, level: p.ownedWeapons[id], cost: 60 + p.ownedWeapons[id] * 50,
+    })).filter(u => u.level < 3);
+    if (!upgrades().length) { this.ui.toast('The smith shrugs', 'Everything you carry is already at +3', '', 2200); return; }
+    this.ui.forge(upgrades(), u => {
+      if (p.gold < u.cost) return false;
+      p.gold -= u.cost;
+      p.ownedWeapons[u.id]++;
+      this.audio.sfx('chestOpen');
+      return true;
+    });
+  }
+
+  // ================= rendering =================
+  _registerWorld() {
+    const gfx = this.gfx;
+    const p = this.player;
+    if (!p) return;
+    const R = this.world.level;
+    // terrain, parallax, props, hazards, static lights
+    this.world.draw(gfx.ctx, gfx, p.pos);
+    const S = ART_PER_UNIT;
+    // chests
+    R.chests.forEach((ch, i) => {
+      const key = R.id + ':chest' + i;
+      const opened = this._looted.has(key);
+      const hidden = ch.secret && !this._revealed.has(R.id + ':secretFire');
+      if (hidden) return;
+      gfx.push(10 + ch.y * .01, (c, g) => {
+        if (!g.visible(ch.x, ch.y + 1, 6)) return;
+        const pr = bakeProp(opened ? 'chestOpen' : 'chestClosed');
+        const sc = g.worldToScreen(ch.x, ch.y);
+        const dw = pr.aw / S * g.pxPerUnit, dh = pr.ah / S * g.pxPerUnit;
+        g.blit(c, pr.cv, 0, 0, pr.aw, pr.ah, sc.x - dw / 2, sc.y - dh, dw, dh, false);
+        if (!opened) g.addLight(ch.x, ch.y + .5, 1.8, 0xffcc66, .3, .2);
+      });
+    });
+    // dig mounds
+    for (const it of R.its) {
+      if (it.type !== 'dig') continue;
+      const key = R.id + ':dig' + (it.id || '');
+      const dug = this._looted.has(key);
+      gfx.push(9 + it.y * .01, (c, g) => {
+        if (!g.visible(it.x, it.y + 1, 5)) return;
+        const pr = bakeProp(dug ? 'dirtMound' : 'dirtMound');
+        const sc = g.worldToScreen(it.x, it.y);
+        const dw = pr.aw / S * g.pxPerUnit, dh = pr.ah / S * g.pxPerUnit;
+        if (!dug) { c.globalAlpha = .9; g.blit(c, pr.cv, 0, 0, pr.aw, pr.ah, sc.x - dw / 2, sc.y - dh, dw, dh, false); c.globalAlpha = 1; }
+        else { c.globalAlpha = .45; g.blit(c, pr.cv, 0, 0, pr.aw, pr.ah, sc.x - dw / 2, sc.y - dh * .5, dw, dh * .5, false); c.globalAlpha = 1; }
+      });
+    }
+    // cat
+    for (const it of R.its) {
+      if (it.type !== 'cat') continue;
+      gfx.push(9 + it.y * .01, (c, g) => {
+        if (!g.visible(it.x, it.y + 1, 5)) return;
+        const pr = bakeProp('cat');
+        const f = ((g.time * 1.6) | 0) % (pr.frames || 1);
+        const sc = g.worldToScreen(it.x, it.y);
+        const dw = pr.aw / S * g.pxPerUnit, dh = pr.ah / S * g.pxPerUnit;
+        g.blit(c, pr.cv, f * pr.aw, 0, pr.aw, pr.ah, sc.x - dw / 2, sc.y - dh, dw, dh, false);
+      });
+    }
+    // pickups
+    for (const it of this.pickups) {
+      gfx.push(11 + it.y * .01, (c, g) => {
+        if (!g.visible(it.x, it.y + .5, 5)) return;
+        const bob = Math.sin(g.time * 3.4 + (it.bob || 0)) * .1;
+        if (it.kind === 'coin' || it.kind === 'gem') {
+          const pr = bakeProp(it.kind);
+          const sc = g.worldToScreen(it.x, it.y + bob);
+          const dw = pr.aw / S * g.pxPerUnit * .8, dh = pr.ah / S * g.pxPerUnit * .8;
+          g.blit(c, pr.cv, 0, 0, pr.aw, pr.ah, sc.x - dw / 2, sc.y - dh, dw, dh, false);
+          g.addLight(it.x, it.y + .3, 1.4, it.kind === 'gem' ? 0x88d8e8 : 0xffcc66, .25);
+        } else if (it.kind === 'item') {
+          const pr = bakeProp('bladePickup');
+          const f = ((g.time * 3) | 0) % (pr.frames || 1);
+          const sc = g.worldToScreen(it.x, it.y + bob);
+          const dw = pr.aw / S * g.pxPerUnit, dh = pr.ah / S * g.pxPerUnit;
+          g.blit(c, pr.cv, f * pr.aw, 0, pr.aw, pr.ah, sc.x - dw / 2, sc.y - dh, dw, dh, false);
+          g.addLight(it.x, it.y + 1, 3.4, 0xffe9a0, .7 + Math.sin(g.time * 3) * .15, .2);
+        }
+      });
+    }
+    // npcs
+    for (const n of this.npcs) {
+      gfx.push(12 + n.pos.y * .01, (c, g) => n.draw(c, g));
+    }
+    // enemies (y-sorted)
+    const sorted = [...this.enemies].sort((a, b) => a.pos.y - b.pos.y);
+    for (const e of sorted) {
+      gfx.push(12 + e.pos.y * .01, (c, g) => { if (!e.removed) e.draw(c, g); });
+    }
+    // player (+ faint self-glow so the hero reads in dark regions)
+    gfx.push(12 + p.pos.y * .01, (c, g) => p.actor.draw(c, g));
+    gfx.push(-8000, (c, g) => g.addLight(p.pos.x, p.pos.y + 1.1, p.actor.attack ? 6 : 4.5, p.actor.attack ? 0xffe9b0 : 0x9aa8c8, p.actor.attack ? .5 : .3, .15));
+    // projectiles
+    gfx.push(30, (c, g) => this.projectiles.draw(c, g));
+    // particles + trail in the additive glow pass
+    gfx.glow((c, g) => { this.trail.draw(c, g); this.fx.draw(c, g); });
+    // weather overlay
+    this.weather.draw(gfx);
   }
 }
 
-function roman(n) {
-  const R = [[10, 'X'], [9, 'IX'], [5, 'V'], [4, 'IV'], [1, 'I']];
-  let s = ''; for (const [v, r] of R) while (n >= v) { s += r; n -= v; } return s;
-}
-function RARITY_LINE(r) {
-  return { common: 'Common find', uncommon: 'An uncommon prize', rare: 'A rare treasure!', legendary: '★ LEGENDARY ★' }[r] || '';
+function critColorFor(p) {
+  const wf = p.weapon().fx;
+  return wf === 'burn' ? 0xff7733 : wf === 'phase' ? 0x8866cc : wf === 'pure' ? 0xaaffee : 0xffdd66;
 }

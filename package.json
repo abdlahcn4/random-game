@@ -5,7 +5,8 @@
   "main": "index.js",
   "scripts": {
     "start": "node serve.js",
-    "test": "node tools/smoke/t1.mjs && node tools/smoke/t2.mjs && node tools/smoke/t3.mjs"
+    "test": "node tools/smoke/run.mjs",
+    "render": "node tools/render-preview.mjs"
   },
   "repository": {
     "type": "git",

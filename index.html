@@ -3,287 +3,190 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>SHADOWS OF THE FORGOTTEN EMPIRE</title>
+<title>Curse of the Last Samurai</title>
 <link rel="stylesheet" href="css/style.css">
 </head>
 <body>
-<div id="app">
-  <canvas id="game-canvas"></canvas>
+<canvas id="game"></canvas>
 
-  <!-- ============ FULLSCREEN OVERLAYS ============ -->
-  <div id="vignette" class="hidden"></div>
-  <div id="damage-flash" class="hidden"></div>
-  <div id="fade" class="hidden"></div>
-
-  <!-- ============ HUD ============ -->
-  <div id="hud" class="hidden">
-    <div id="hud-top-left">
-      <div class="bar-group">
-        <div id="hp-bar" class="bar"><div class="bar-fill" id="hp-fill"></div><div class="bar-ghost" id="hp-ghost"></div><span class="bar-label" id="hp-label"></span></div>
-        <div id="st-bar" class="bar slim"><div class="bar-fill" id="st-fill"></div></div>
-        <div id="sp-bar" class="bar slim"><div class="bar-fill" id="sp-fill"></div></div>
-      </div>
-      <div id="player-tag"><span id="player-name-hud"></span> <span id="player-level">Lv 1</span></div>
-      <div id="buff-row"></div>
-    </div>
-    <div id="hud-top-right">
-      <div id="quest-tracker"></div>
-      <div id="gold-row"><span class="gold-icon">◈</span><span id="gold-hud">0</span></div>
-    </div>
-    <div id="hud-bottom-left">
-      <div id="xp-bar" class="bar slim"><div class="bar-fill" id="xp-fill"></div><span class="bar-label" id="xp-label"></span></div>
-    </div>
-    <div id="hud-bottom-center">
-      <div id="interact-prompt" class="hidden"><span class="key">E</span> <span id="interact-text"></span></div>
-      <div id="ability-row">
-        <div class="ability-slot" id="ability-x"><span class="ability-key">X</span><span class="ability-icon" id="ability-x-icon"></span><span class="ability-cd" id="ability-x-cd"></span></div>
-        <div class="ability-slot" id="ability-c"><span class="ability-key">C</span><span class="ability-icon" id="ability-c-icon"></span><span class="ability-cd" id="ability-c-cd"></span></div>
-      </div>
-      <div id="weapon-row"></div>
-    </div>
-    <div id="hud-top-center">
-      <div id="boss-bar" class="hidden">
-        <div id="boss-name"></div>
-        <div id="boss-title"></div>
-        <div class="bar" id="boss-hpbar"><div class="bar-fill" id="boss-fill"></div></div>
-        <div id="boss-phase"></div>
-      </div>
-    </div>
-    <div id="subtitle-box" class="hidden"><span id="subtitle-name"></span><span id="subtitle-text"></span></div>
-    <div id="region-card" class="hidden"><div id="region-card-jp"></div><div id="region-card-name"></div><div id="region-card-sub"></div></div>
-    <div id="toast-stack"></div>
-    <div id="hint-box" class="hidden"></div>
-    <div id="compass"></div>
-    <div id="load-indicator" class="hidden"></div>
+<!-- ============ BOOT ============ -->
+<div id="boot" class="screen">
+  <div class="boot-inner">
+    <h1 class="game-title"><span class="jp">最後の侍の呪い</span>CURSE OF THE LAST SAMURAI</h1>
+    <div class="boot-bar"><div id="boot-fill"></div></div>
+    <div id="boot-label">Waking…</div>
   </div>
+</div>
 
-  <!-- ============ MAIN MENU ============ -->
-  <div id="screen-menu" class="screen hidden">
-    <div class="menu-side left"><div class="vert-text">影 の 帝国</div></div>
-    <div class="menu-center">
-      <div id="title-block">
-        <div id="title-jp">忘られた帝国の影</div>
-        <h1 id="game-title">SHADOWS OF THE<span>FORGOTTEN EMPIRE</span></h1>
-        <div id="title-sub">A tale of blades, ghosts and the black sun</div>
-      </div>
-      <nav id="menu-nav">
-        <button class="menu-btn" id="btn-new">New Game</button>
-        <button class="menu-btn" id="btn-continue">Continue</button>
-        <button class="menu-btn" id="btn-settings-menu">Settings</button>
-        <button class="menu-btn" id="btn-controls-menu">Controls</button>
-        <button class="menu-btn" id="btn-credits-menu">Credits</button>
-      </nav>
-      <div id="menu-footer">v1.0 — forge your legend</div>
+<!-- ============ MAIN MENU ============ -->
+<div id="screen-menu" class="screen menu-screen hidden">
+  <div class="menu-inner">
+    <h1 class="game-title"><span class="jp">最後の侍の呪い</span>CURSE OF THE<em>LAST SAMURAI</em></h1>
+    <div class="menu-buttons">
+      <button id="btn-new" class="menu-btn">New Game</button>
+      <button id="btn-continue" class="menu-btn hidden">Continue</button>
+      <button id="btn-settings" class="menu-btn">Settings</button>
     </div>
-    <div class="menu-side right"><div class="vert-text">桜 は 散れ 刃 は 歌う</div></div>
-  </div>
-
-  <!-- ============ CHARACTER CREATION ============ -->
-  <div id="screen-create" class="screen hidden">
-    <div class="panel wide">
-      <h2 class="panel-title">Forge Your Identity<span class="jp">自らの姿を刻め</span></h2>
-      <div id="create-body">
-        <div id="create-preview"><div id="create-portrait"></div><div id="create-rotate-hint">← → to turn</div></div>
-        <div id="create-options">
-          <div class="create-row"><label>Name</label><input id="create-name" type="text" maxlength="16" value="Kael"></div>
-          <div class="create-row"><label>Warrior</label><div class="opt-row" id="create-gender"></div></div>
-          <div class="create-row"><label>Hair</label><div class="opt-row" id="create-hair"></div></div>
-          <div class="create-row"><label>Face</label><div class="opt-row" id="create-face"></div></div>
-          <div class="create-row"><label>Armor</label><div class="opt-row" id="create-armor"></div></div>
-          <div class="create-row"><label>Cloak</label><div class="opt-row" id="create-cloak"></div></div>
-          <div class="create-row"><label>Memory of</label>
-            <select id="create-origin">
-              <option value="swordsmith">The Swordsmith's apprentice — blade damage +10%</option>
-              <option value="hunter">The mountain hunter — max stamina +20</option>
-              <option value="monk">The exiled monk — spirit gain +25%</option>
-            </select>
-          </div>
-        </div>
-      </div>
-      <div class="panel-buttons">
-        <button class="btn" id="btn-create-back">Back</button>
-        <button class="btn primary" id="btn-create-start">Begin the Journey</button>
-      </div>
-    </div>
-  </div>
-
-  <!-- ============ PAUSE ============ -->
-  <div id="screen-pause" class="screen hidden">
-    <div class="panel">
-      <h2 class="panel-title">Paused<span class="jp">一時停止</span></h2>
-      <nav class="pause-nav">
-        <button class="menu-btn" id="btn-resume">Resume</button>
-        <button class="menu-btn" id="btn-save-game">Save Game</button>
-        <button class="menu-btn" id="btn-load-game">Load Last Save</button>
-        <button class="menu-btn" id="btn-settings-pause">Settings</button>
-        <button class="menu-btn" id="btn-controls-pause">Controls</button>
-        <button class="menu-btn" id="btn-quit-menu">Quit to Menu</button>
-      </nav>
-      <div id="pause-stats"></div>
-    </div>
-  </div>
-
-  <!-- ============ SETTINGS ============ -->
-  <div id="screen-settings" class="screen hidden">
-    <div class="panel">
-      <h2 class="panel-title">Settings<span class="jp">設定</span></h2>
-      <div id="settings-body"></div>
-      <div class="panel-buttons"><button class="btn" id="btn-settings-back">Back</button></div>
-    </div>
-  </div>
-
-  <!-- ============ CONTROLS ============ -->
-  <div id="screen-controls" class="screen hidden">
-    <div class="panel">
-      <h2 class="panel-title">The Way of the Blade<span class="jp">刀の道</span></h2>
-      <div id="controls-body"></div>
-      <div class="panel-buttons"><button class="btn" id="btn-controls-back">Back</button></div>
-    </div>
-  </div>
-
-  <!-- ============ CREDITS ============ -->
-  <div id="screen-credits" class="screen hidden">
-    <div class="panel">
-      <h2 class="panel-title">Credits<span class="jp">制作</span></h2>
-      <div id="credits-body">
-        <p><b>SHADOWS OF THE FORGOTTEN EMPIRE</b></p>
-        <p>An original action-adventure built with Three.js.</p>
-        <p>Design, code, worlds, music &amp; sound — all generated for this journey.</p>
-        <p class="jp">御礼 — thank you for playing.</p>
-      </div>
-      <div class="panel-buttons"><button class="btn" id="btn-credits-back">Back</button></div>
-    </div>
-  </div>
-
-  <!-- ============ LOADING ============ -->
-  <div id="screen-loading" class="screen hidden">
-    <div id="loading-inner">
-      <div id="loading-jp">読み込み中</div>
-      <div id="loading-bar"><div id="loading-fill"></div></div>
-      <div id="loading-tip"></div>
-    </div>
-  </div>
-
-  <!-- ============ INVENTORY ============ -->
-  <div id="screen-inventory" class="screen hidden">
-    <div class="panel wide">
-      <h2 class="panel-title">Equipment<span class="jp">装備</span></h2>
-      <div id="inventory-body">
-        <div id="inv-doll"></div>
-        <div id="inv-lists">
-          <div class="inv-column"><h3>Weapons</h3><div id="inv-weapons" class="item-list"></div></div>
-          <div class="inv-column"><h3>Armor &amp; Charms</h3><div id="inv-armor" class="item-list"></div></div>
-          <div class="inv-column"><h3>Items</h3><div id="inv-items" class="item-list"></div></div>
-        </div>
-        <div id="inv-detail"></div>
-      </div>
-      <div class="panel-buttons"><button class="btn" id="btn-inv-close">Close <span class="key">I</span></button></div>
-    </div>
-  </div>
-
-  <!-- ============ SKILLS ============ -->
-  <div id="screen-skills" class="screen hidden">
-    <div class="panel wide">
-      <h2 class="panel-title">Techniques<span class="jp">技術</span> <span id="skill-points-label"></span></h2>
-      <div id="skills-body"></div>
-      <div class="panel-buttons"><button class="btn" id="btn-skills-close">Close <span class="key">K</span></button></div>
-    </div>
-  </div>
-
-  <!-- ============ JOURNAL ============ -->
-  <div id="screen-journal" class="screen hidden">
-    <div class="panel wide">
-      <h2 class="panel-title">Journal<span class="jp">旅日記</span></h2>
-      <div id="journal-tabs">
-        <button class="tab active" data-tab="quests">Quests</button>
-        <button class="tab" data-tab="lore">Chronicles</button>
-        <button class="tab" data-tab="ach">Achievements</button>
-        <button class="tab" data-tab="stats">Statistics</button>
-      </div>
-      <div id="journal-body"></div>
-      <div class="panel-buttons"><button class="btn" id="btn-journal-close">Close <span class="key">J</span></button></div>
-    </div>
-  </div>
-
-  <!-- ============ MAP ============ -->
-  <div id="screen-map" class="screen hidden">
-    <div class="panel wide map-panel">
-      <h2 class="panel-title">Lands of the Empire<span class="jp">地図</span></h2>
-      <div id="map-body">
-        <canvas id="map-canvas" width="640" height="640"></canvas>
-        <div id="map-side">
-          <div id="map-info">Move the mouse over the map.</div>
-          <div id="map-legend">
-            <div><span class="lg shrine"></span> Shrine — rest, save, fast travel</div>
-            <div><span class="lg quest"></span> Current objective</div>
-            <div><span class="lg chest"></span> Discovered treasure</div>
-            <div><span class="lg danger"></span> Deadly ground</div>
-          </div>
-        </div>
-      </div>
-      <div class="panel-buttons"><button class="btn" id="btn-map-close">Close <span class="key">TAB</span></button></div>
-    </div>
-  </div>
-
-  <!-- ============ SHOP ============ -->
-  <div id="screen-shop" class="screen hidden">
-    <div class="panel wide">
-      <h2 class="panel-title" id="shop-title">Merchant</h2>
-      <div id="shop-body">
-        <div id="shop-tabs"><button class="tab active" data-tab="buy">Buy</button><button class="tab" data-tab="sell">Sell</button></div>
-        <div class="inv-column"><div id="shop-stock" class="item-list"></div></div>
-        <div id="shop-detail" class="inv-column"><div id="shop-player-gold"></div><div id="shop-carry" class="item-list"></div></div>
-      </div>
-      <div class="panel-buttons"><button class="btn" id="btn-shop-close">Close</button></div>
-    </div>
-  </div>
-
-  <!-- ============ DIALOGUE ============ -->
-  <div id="dialogue" class="hidden">
-    <div id="dlg-portrait"></div>
-    <div id="dlg-box">
-      <div id="dlg-name"></div>
-      <div id="dlg-text"></div>
-      <div id="dlg-choices"></div>
-      <div id="dlg-continue" class="hidden">▼ <span class="key">E</span> / click</div>
-    </div>
-  </div>
-
-  <!-- ============ DEATH ============ -->
-  <div id="screen-death" class="screen hidden">
-    <div id="death-inner">
-      <div id="death-jp">死</div>
-      <div id="death-title">YOU HAVE FALLEN</div>
-      <div id="death-sub">The blade is sheathed... but the story is not over.</div>
-      <button class="btn primary" id="btn-respawn">Rise Again</button>
-      <div id="death-hint"></div>
-    </div>
-  </div>
-
-  <!-- ============ ENDING ============ -->
-  <div id="screen-ending" class="screen hidden">
-    <div id="ending-inner">
-      <div id="ending-jp"></div>
-      <h1 id="ending-title"></h1>
-      <div id="ending-text"></div>
-      <div id="ending-stats"></div>
-      <button class="btn primary" id="btn-ending-continue">Continue Wandering</button>
-      <button class="btn" id="btn-ending-menu">Return to Menu</button>
-    </div>
-  </div>
-
-  <!-- ============ NEW GAME CONFIRM ============ -->
-  <div id="screen-confirm" class="screen hidden">
-    <div class="panel">
-      <h2 class="panel-title" id="confirm-title">Confirm</h2>
-      <div id="confirm-text"></div>
-      <div class="panel-buttons">
-        <button class="btn" id="btn-confirm-no">Cancel</button>
-        <button class="btn danger" id="btn-confirm-yes">Confirm</button>
-      </div>
+    <div class="menu-controls">
+      <b>Controls</b>
+      <span>A / D — move · SPACE — jump / double jump · J — light attack · K — heavy attack</span>
+      <span>SHIFT — dodge roll · L — spirit art · Q — block / parry · E — interact</span>
+      <span>I — inventory · ESC — pause</span>
     </div>
   </div>
 </div>
+
+<!-- ============ CHARACTER CREATION ============ -->
+<div id="screen-create" class="screen create-screen hidden">
+  <div class="create-inner">
+    <h2>Shape Your Ronin</h2>
+    <div class="create-body">
+      <div class="create-preview">
+        <canvas id="create-canvas" width="220" height="300"></canvas>
+      </div>
+      <div class="create-options">
+        <label>Name <input id="create-name" maxlength="14" value="Kaito"></label>
+        <div class="opt-row"><b>Gender</b><div id="create-gender" class="opt-group">
+          <button data-val="male" class="sel">Male</button><button data-val="female">Female</button>
+        </div></div>
+        <div class="opt-row"><b>Hair</b><div id="create-hair" class="opt-group">
+          <button data-val="topknot" class="sel">Topknot</button><button data-val="ponytail">Ponytail</button><button data-val="bald">Shaved</button><button data-val="wild">Wild</button>
+        </div></div>
+        <div class="opt-row"><b>Face</b><div id="create-face" class="opt-group">
+          <button data-val="calm" class="sel">Calm</button><button data-val="scar">Scarred</button><button data-val="mask">Masked</button>
+        </div></div>
+        <div class="opt-row"><b>Armor</b><div id="create-armor" class="opt-group swatches">
+          <button data-val="2c3a4a" class="sel" style="background:#2c3a4a"></button>
+          <button data-val="4a2c2c" style="background:#4a2c2c"></button>
+          <button data-val="2c4a34" style="background:#2c4a34"></button>
+          <button data-val="3a2c4a" style="background:#3a2c4a"></button>
+          <button data-val="1a1a1e" style="background:#1a1a1e"></button>
+        </div></div>
+        <div class="opt-row"><b>Trim</b><div id="create-trim" class="opt-group swatches">
+          <button data-val="c8321e" class="sel" style="background:#c8321e"></button>
+          <button data-val="d4a017" style="background:#d4a017"></button>
+          <button data-val="2e86ab" style="background:#2e86ab"></button>
+          <button data-val="7dcea0" style="background:#7dcea0"></button>
+          <button data-val="e8e8e8" style="background:#e8e8e8"></button>
+        </div></div>
+        <div class="opt-row"><b>Cloak</b><div id="create-cloak" class="opt-group swatches">
+          <button data-val="5a1810" class="sel" style="background:#5a1810"></button>
+          <button data-val="10314a" style="background:#10314a"></button>
+          <button data-val="3a1040" style="background:#3a1040"></button>
+          <button data-val="20301a" style="background:#20301a"></button>
+        </div></div>
+        <div class="opt-row"><b>Origin</b><div id="create-origin" class="opt-group">
+          <button data-val="swordsmith" class="sel">Swordsmith's Child <i>+10% damage</i></button>
+          <button data-val="temple">Temple Raised <i>+15 health</i></button>
+        </div></div>
+      </div>
+    </div>
+    <div class="create-buttons">
+      <button id="btn-create-back" class="menu-btn small">Back</button>
+      <button id="btn-begin" class="menu-btn">Begin the Journey</button>
+    </div>
+  </div>
+</div>
+
+<!-- ============ SETTINGS ============ -->
+<div id="screen-settings" class="screen settings-screen hidden">
+  <div class="settings-inner">
+    <h2>Settings</h2>
+    <label>Master volume <input type="range" id="set-master" min="0" max="100"><span id="set-master-val">80%</span></label>
+    <label>Music <input type="range" id="set-music" min="0" max="100"><span id="set-music-val">65%</span></label>
+    <label>Sound effects <input type="range" id="set-sfx" min="0" max="100"><span id="set-sfx-val">85%</span></label>
+    <label>Screen shake <input type="range" id="set-shake" min="0" max="100"><span id="set-shake-val">100%</span></label>
+    <label>Quality <select id="set-quality"><option value="low">Low</option><option value="medium">Medium</option><option value="high" selected>High</option></select></label>
+    <label>Difficulty <select id="set-difficulty"><option value="story">Story</option><option value="normal" selected>Normal</option><option value="nightmare">Nightmare</option></select></label>
+    <label>Damage numbers <select id="set-damage"><option value="on" selected>On</option><option value="off">Off</option></select></label>
+    <button id="btn-settings-back" class="menu-btn">Back</button>
+  </div>
+</div>
+
+<!-- ============ HUD ============ -->
+<div id="hud" class="hidden">
+  <div class="hud-top">
+    <div class="hud-portrait"></div>
+    <div class="hud-bars">
+      <div class="bar hp"><div id="hp-fill"></div><span class="bar-label">HP</span></div>
+      <div class="bar stam"><div id="stam-fill"></div></div>
+      <div class="bar spirit"><div id="spirit-fill"></div></div>
+    </div>
+    <div class="hud-level"><b id="hud-level">1</b><span id="hud-sp"></span></div>
+  </div>
+  <div class="hud-xp"><div id="xp-fill"></div></div>
+  <div class="hud-right">
+    <div class="coin-chip"><span class="coin-ico"></span><b id="coin-count">0</b></div>
+    <div id="qt" class="quest-tracker"><b id="qt-chapter"></b><span id="qt-step"></span><em id="qt-side"></em></div>
+  </div>
+  <div id="boss-bar" class="boss-bar hidden">
+    <div class="boss-head"><b id="boss-name"></b><span id="boss-title"></span></div>
+    <div class="bar boss"><div id="boss-fill"></div></div>
+  </div>
+  <div id="prompt" class="prompt hidden"></div>
+</div>
+
+<!-- ============ DIALOGUE / CINEMATIC ============ -->
+<div id="letterbox-top" class="letterbox hidden"></div>
+<div id="letterbox-bot" class="letterbox hidden"></div>
+<div id="dialogue" class="dialogue hidden">
+  <div class="dlg-who" id="dlg-who"></div>
+  <div class="dlg-text" id="dlg-text"></div>
+  <div class="dlg-next" id="dlg-next">▸ next</div>
+</div>
+
+<!-- ============ TOASTS / ACHIEVEMENTS ============ -->
+<div id="toasts"></div>
+<div id="achv-pop" class="hidden"><b></b><span>Achievement unlocked</span></div>
+
+<!-- ============ INVENTORY ============ -->
+<div id="screen-inventory" class="screen inv-screen hidden">
+  <div class="inv-inner">
+    <header><b>Inventory</b><button id="btn-inv-close">✕</button></header>
+    <nav class="inv-tabs">
+      <button id="tab-equip" class="sel">Equipment</button>
+      <button id="tab-weapons">Armory</button>
+      <button id="tab-skills">Skills</button>
+      <button id="tab-quests">Quests</button>
+    </nav>
+    <div id="panel-equip" class="inv-panel"></div>
+    <div id="panel-weapons" class="inv-panel hidden"></div>
+    <div id="panel-skills" class="inv-panel hidden"></div>
+    <div id="panel-quests" class="inv-panel hidden"></div>
+  </div>
+</div>
+
+<!-- ============ PAUSE ============ -->
+<div id="screen-pause" class="screen pause-screen hidden">
+  <div class="pause-inner">
+    <h2>Paused</h2>
+    <button id="btn-resume" class="menu-btn">Resume</button>
+    <button id="btn-pause-save" class="menu-btn">Save</button>
+    <button id="btn-pause-settings" class="menu-btn">Settings</button>
+    <button id="btn-pause-quit" class="menu-btn">Quit to Menu</button>
+  </div>
+</div>
+
+<!-- ============ GAME OVER ============ -->
+<div id="screen-gameover" class="screen dead-screen hidden">
+  <div class="dead-inner">
+    <h2>YOU HAVE FALLEN</h2>
+    <div id="go-stats"></div>
+    <button id="btn-go" class="menu-btn">Rise Again</button>
+    <button id="btn-go-menu" class="menu-btn">Main Menu</button>
+  </div>
+</div>
+
+<!-- ============ VICTORY ============ -->
+<div id="screen-victory" class="screen vic-screen hidden">
+  <div class="vic-inner">
+    <h2>THE CURSE IS BROKEN</h2>
+    <div id="vic-stats"></div>
+    <button id="btn-vic-menu" class="menu-btn">Main Menu</button>
+  </div>
+</div>
+
+<div id="fade"></div>
 <script type="module" src="src/main.js"></script>
 </body>
 </html>

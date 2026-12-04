@@ -1,109 +1,89 @@
-# 影 SHADOWS OF THE FORGOTTEN EMPIRE
+# CURSE OF THE LAST SAMURAI
 
-A complete, playable **2D top-down samurai action-adventure** that runs entirely in the
-browser — no build step, no external assets, no CDN, and **no 3D of any kind**.
-Every sprite, tile, portrait, particle and sound is generated procedurally at runtime:
-characters and props are painted into pixel-art sprite sheets on offscreen canvases,
-the world is a painted terrain canvas plus y-sorted sprite layers, and all audio is
-WebAudio synthesis. A fixed top-down camera with smooth follow keeps the action framed.
+A strictly-2D side-scrolling pixel-art samurai action-adventure. HTML5 Canvas,
+plain JavaScript (ES modules), no engines, no 3D of any kind — every sprite,
+tile, particle and light is painted in 2D at runtime.
 
-## Play
+Your village burned. A masked warrior stole **Kiyomaru, the Pure Blade** — the
+sword that keeps the kingdom's shadow shut. Ten years later you climb out of
+the ash with a worn katana and a name you remember too well.
+
+## Run it
 
 ```bash
-node serve.js          # → http://localhost:8080
-# or: PORT=3000 node serve.js
+node serve.js          # zero-dependency static server
+# open http://localhost:8080
 ```
 
-Then open the URL in a modern browser and press **New Game**.
-Audio starts after your first click/keypress, as browsers require.
-(The game must be served over HTTP — ES modules don't load from `file://`.)
+(Any static server works; ES modules require HTTP, not `file://`.)
 
 ## Controls
 
-| Action | Input |
-| --- | --- |
-| Move / Sprint | WASD / hold Shift |
-| Aim / Face | Mouse cursor (the ronin faces your cursor) |
-| Light attack / Heavy attack | Left click / Right click |
-| Parry / Block | Q (tap Q just before a blow lands for a perfect parry) |
-| Dodge roll | F |
-| Jump | Space |
-| Spirit Arts | X / C (unlocked via the skill tree) |
-| Quick items | 1–4 · Quick heal: R · Kunai: throw from inventory |
-| Interact | E |
-| Lock-on target | Tab (cursor-free combat assist) |
-| Inventory / Skills / Journal / Map | I / K / J / M |
-| Pause | Esc |
+| Key | Action |
+|---|---|
+| `A` / `D` | move (hold to run) |
+| `SPACE` | jump / **double jump** |
+| `J` | light attack (3-hit chain) |
+| `K` | heavy attack (in air: plunge slam) |
+| `SHIFT` | dodge roll (i-frames) |
+| `L` | spirit art (Crescent Wave / Iai Thrust) |
+| `Q` | block — tap at the right moment to **parry** |
+| `E` | interact (talk, open, dig, travel) |
+| `I` | inventory · `ESC` pause |
 
-Gamepads are supported (left stick move, right stick aim, A jump, X light, Y heavy,
-B roll, RT block, LT art, Start pause).
+## What's in the box
 
-## What's inside
+- **Six regions**: Forgotten Village → Bamboo Forest → Crimson Temple →
+  Frozen Mountains → Cursed Castle → Shadow Realm. Each with its own palette,
+  parallax backdrop, terrain, music track, weather and enemy mix.
+- **Six bosses** with multi-phase health bars, dramatic intros, arena locks
+  and unique move sets (charges, slams, barrages, blizzards, blinks, summons).
+- **Combat**: light chains, heavy attacks, air attacks, dash attacks,
+  perfect parries that stagger foes, critical hits, hit-stop, screen shake,
+  sword trails, sparks and blood.
+- **Seven weapons** (from the Worn Katana to Kiyomaru) with distinct damage,
+  speed and effects (drain, burn, phase), plus armor sets, masks and charms.
+- **Progression**: XP/levels, a 15-node skill tree in three branches,
+  coin economy, chest loot, forge upgrades, side quests, hidden treasures.
+- **Quests**: a six-chapter main story tracked on-screen, plus five side
+  quests (the village cat, caged villagers, buried fortunes…).
+- **Atmosphere**: day/night cycle, rain/storm/snow/fog, falling leaves and
+  petals, fireflies, lightning, half-res dynamic lighting, per-region
+  synthesized Japanese-scale music (WebAudio, no asset files).
+- **Save/load**: shrine checkpoints, autosave, settings persistence.
 
-- **World** — one continuous 900×900 painted island: Hinomura village, cherry-blossom
-  fields, bamboo groves, mountain shrines, snow peaks, the Emberdeep caves, the
-  Forgotten Empire's castle with curtain walls, gate towers and a keep, plus two
-  underground dungeons and secret passages. Dynamic day/night cycle, six weathers,
-  fog, wind, lightning, falling sakura/rain/snow, fireflies, lantern and fire light.
-- **Rendering** — strictly 2D: a baked terrain canvas, y-sorted sprite layers for
-  props and actors, an additive glow pass, and a half-res lighting buffer that
-  punches warm light pools out of the night mask. Camera shake, hit-stop and
-  slow-motion finishers on top. No WebGL, no meshes, no perspective.
-- **Combat** — light/heavy combos per weapon family (katana, dual blades, spear,
-  odachi, club, fists) with distinct move sets, timed parries with ripostes, dodge
-  rolls with i-frames, finishers, four spirit arts, stagger and poise systems,
-  sword-trail arcs and spark/blood particles.
-- **Enemies & bosses** — 9 enemy archetypes with distinct AI (melee, duelist,
-  skirmisher, beast, caster, brute; undead revive once) and 4 multi-phase bosses with
-  cinematic intros: Kagami the Mirror Shogun, Ganrin the Oni Lord, Fubuki the Snow
-  Queen, and the final boss with a branching ending choice.
-- **Story** — 6 chapters (~33 objectives) with dialogue trees, side quests
-  (merchant crates, grave lanterns, lost scrolls, the Trial of Embers, a cat),
-  8 memory-shard lore collectibles, 18 achievements, meaningful choices.
-- **Progression** — XP/levels, 21-node skill tree (Blade / Shadow / Spirit),
-  weapon upgrades at the forge, armor & charms, gold economy, merchants.
-- **Features** — animated main menu, character creator with a live 2D portrait
-  preview, 3 save slots + auto-save at shrines, checkpoints, fast travel, world map
-  with quest markers, quest journal, inventory/equipment screens, settings (volumes,
-  sensitivity, quality, difficulty), achievements, toasts, damage numbers,
-  screen shake, hit-stop.
+## Tests
 
-## Project layout
-
-```
-index.html          UI shell + screens (HUD, menus, dialogue, journal, map…)
-css/style.css       full ink/vermilion/gold theme
-src/
-  main.js           entry point: boots the Game, restores settings
-  game.js           orchestrator: state machine, loop, camera, quests, bosses, saves
-  gfx.js            2D renderer core: Camera2D, layer pipeline, lighting buffer
-  sprites.js        procedural pixel-art bakery: characters, props, sprite sheets
-  actor.js          SpriteActor: poses, animation tracks, weapons, sword trails
-  vec.js            Vec3/Vec2 + color math (y is visual height only)
-  world.js          terrain painting, villages, forests, caves, castle, props
-  player.js         samurai controller: movement, combos, parry, progression
-  enemies.js        enemy AI: 12 attack types, boss phases, stagger/revive
-  npcs.js           NPC appearances + behavior
-  effects.js        particles, sword trails, projectiles, damage numbers
-  weather.js        day/night, weather, lightning, petals/rain/snow, fireflies
-  ui.js             screens, HUD, maps, dialogue, shop/forge, creation preview
-  input.js          keyboard/mouse/gamepad (cursor aim, no pointer lock)
-  audio.js          WebAudio music (koto/taiko/shakuhachi) + SFX bank + ambience
-  save.js           settings + 3 save slots (localStorage)
-  util.js           math/noise/RNG helpers
-  data/             items, skills, bestiary, quests & dialogue; baked level data
-serve.js            zero-dependency static server
-tools/smoke/        (dev) headless smoke tests — stub the DOM, need no browser
-tools/render-preview.mjs  (dev) renders real PNG frames headlessly via @napi-rs/canvas
+```bash
+npm test    # headless smoke suite: boots the real game, walks the whole
+            # story, exercises combat/save/load, renders QA PNGs
+npm run render -- snow /tmp/shot.png   # single-region PNG render
 ```
 
-## Dev notes
+The smoke suite stubs the DOM and uses `@napi-rs/canvas` (dev dependency) to
+bake sprites and render frames headlessly.
 
-- No bundler and no import map: plain ES modules, zero runtime dependencies.
-- `npm test` runs the three headless harnesses (`t1` assets & actor bakes,
-  `t2` gameplay simulation, `t3` story walk-through & save round-trip).
-- `node tools/render-preview.mjs [outdir]` boots the real game headlessly and
-  writes 14 PNG frames (village day/dusk/night, sakura, bamboo, storm shrine,
-  snow pass, castle gate, combat, boss arena, dungeons, menu) for visual QA.
-  It uses the `@napi-rs/canvas` devDependency; the game itself needs nothing.
-- Save data lives in `localStorage` under `sote_save_*` / `sote_meta` / `sote_settings`.
+## Layout
+
+```
+index.html          menu / HUD / inventory / dialogue DOM
+css/style.css       samurai ink-and-lacquer interface theme
+src/main.js         boot
+src/game.js         state machine, regions, combat resolution, bosses, save
+src/player.js       movement, combos, parry, spirit arts, progression
+src/actor.js        shared side-view platformer physics + animation state
+src/enemies.js      12 mob archetypes + 6 multi-phase bosses
+src/world.js        six region builders, terrain pre-render, parallax
+src/sprites.js      runtime pixel-art sprite bakery (all characters)
+src/props.js        runtime pixel-art props (houses, torches, chests…)
+src/effects.js      particles, sword trails, projectiles, hit-stop
+src/weather.js      day/night, rain, snow, fog, leaves, fireflies, lightning
+src/gfx.js          canvas renderer: camera, layers, lighting, tints
+src/audio.js        WebAudio synth: 12 music tracks + ambient + SFX
+src/ui.js           DOM interface (HUD, menus, inventory, shop, forge)
+src/quests.js       main chapters + side quests
+src/npcs.js         villagers, merchant, fox, caged hunters
+src/save.js         localStorage saves + settings
+tools/              headless smoke test + PNG renderer
+serve.js            static file server
+```

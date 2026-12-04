@@ -1,9 +1,9 @@
 // ============================================================
 // save.js — localStorage persistence (saves + settings)
 // ============================================================
-const KEY = 'sote_save_';
-const META = 'sote_meta';
-const SETTINGS_KEY = 'sote_settings';
+const KEY = 'claws_save_';
+const META = 'claws_meta';
+const SETTINGS_KEY = 'claws_settings';
 
 export const DEFAULT_SETTINGS = {
   master: 0.8, music: 0.65, sfx: 0.85,
